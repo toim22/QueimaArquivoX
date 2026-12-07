@@ -1,7 +1,19 @@
+<div align="center">
+
+<img src="icone.svg" alt="Ícone do Queima de Arquivo X" width="180">
+
 # Queima de Arquivo X
 
-Apaga devagar os seus posts, respostas, reposts, curtidas e itens salvos no X,
-usando o seu próprio navegador logado. Também ajuda a limpar quem você segue.
+**Apaga devagar seus posts, respostas, reposts, curtidas e itens salvos do X, num painel que roda só no seu computador.**
+
+![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011%20%28x64%29-555?labelColor=3a3a3a)
+![Mac](https://img.shields.io/badge/Mac-n%C3%A3o%20testado-555?labelColor=3a3a3a)
+![idioma](https://img.shields.io/badge/idioma-pt--BR-2ea043?labelColor=3a3a3a)
+![feito com](https://img.shields.io/badge/feito%20com-Python%20%2B%20Playwright-FF6A3D?labelColor=3a3a3a)
+
+</div>
+
+Usa o seu próprio navegador logado no X. Também ajuda a limpar quem você segue.
 Ele remove **um item a cada 10 a 30 segundos** (aleatório), faz pausas longas,
 respeita um limite por dia, salva o progresso e espera sozinho se o X começar a
 dar erro.
