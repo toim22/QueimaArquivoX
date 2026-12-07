@@ -68,6 +68,7 @@ NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
 DEFAULT_CONFIG = {
     "handle": "",                     # filled in automatically after login
+    "lang": "",                       # panel language: "pt" or "en" ("" = follow the browser)
     "older_than_days": 180,           # only delete items older than this; 0 = everything
     "delete_posts": True,             # your own posts
     "delete_replies": True,           # your own replies

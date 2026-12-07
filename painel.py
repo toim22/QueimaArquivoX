@@ -24,12 +24,18 @@ HERE = Path(__file__).resolve().parent
 PORT = 8765
 
 
+def tr(pt, en):
+    """Pick the panel's language for text the server writes."""
+    return en if read_config().get("lang") == "en" else pt
+
+
 class Runner:
     """Runs x_cleaner.py as a child process and keeps its output."""
 
     def __init__(self):
         self.proc = None
         self.action = ""
+        self.cmd = ""
         self.lines = collections.deque(maxlen=600)
         self.seq = 0
         self.started = 0.0
@@ -54,6 +60,7 @@ class Runner:
             stderr=subprocess.STDOUT, creationflags=flags,
         )
         self.action = label
+        self.cmd = args[0]
         self.started = time.time()
         self._add(f"── {label} ──")
         threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
@@ -63,7 +70,7 @@ class Runner:
         for raw in proc.stdout:
             self._add(raw.decode("utf-8", errors="replace").rstrip())
         code = proc.wait()
-        self._add(f"── terminou (código {code}) ──")
+        self._add(tr(f"── terminou (código {code}) ──", f"── finished (code {code}) ──"))
 
     def send_enter(self):
         if self.running():
@@ -83,7 +90,7 @@ class Runner:
                            capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
         else:
             self.proc.terminate()
-        self._add("── parado por você (o progresso fica salvo) ──")
+        self._add(tr("── parado por você (o progresso fica salvo) ──", "── stopped by you (progress is saved) ──"))
 
     def since(self, after):
         with self.lock:
@@ -93,10 +100,16 @@ class Runner:
 RUNNER = Runner()
 
 UNFOLLOW = {
-    "unfollow_ghosts": ("ghosts", "Deixar de seguir contas fantasmas"),
-    "unfollow": ("all", "Deixar de seguir todos"),
-    "unfollow_unverified": ("unverified", "Deixar de seguir quem não é verificado"),
-    "unfollow_nonfollowers": ("nonfollowers", "Deixar de seguir quem não te segue"),
+    "unfollow_ghosts": ("ghosts", "Deixar de seguir contas fantasmas", "Unfollow ghost accounts"),
+    "unfollow": ("all", "Deixar de seguir todos", "Unfollow everyone"),
+    "unfollow_unverified": ("unverified", "Deixar de seguir quem não é verificado", "Unfollow non-verified accounts"),
+    "unfollow_nonfollowers": ("nonfollowers", "Deixar de seguir quem não te segue", "Unfollow who doesn't follow you back"),
+}
+
+# Errors from x_cleaner.import_archive are written in Portuguese.
+ARCHIVE_ERRORS_EN = {
+    "Não achei data/tweets.js nesse arquivo. É o .zip do arquivo de dados do X?":
+        "Couldn't find data/tweets.js in that file. Is it the .zip of your X data archive?",
 }
 
 
@@ -148,11 +161,14 @@ def receive_archive(handler):
         name = urllib.parse.unquote(handler.headers.get("X-Filename") or "arquivo")
         data["file"] = name
         xc.ARCHIVE_FILE.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        RUNNER._add(f"── Arquivo do X carregado: {len(data['items'])} itens "
-                    f"({kinds.get('post', 0)} posts, {kinds.get('reply', 0)} respostas, {kinds.get('repost', 0)} reposts) ──")
+        RUNNER._add(tr(f"── Arquivo do X carregado: {len(data['items'])} itens "
+                       f"({kinds.get('post', 0)} posts, {kinds.get('reply', 0)} respostas, {kinds.get('repost', 0)} reposts) ──",
+                       f"── X archive loaded: {len(data['items'])} items "
+                       f"({kinds.get('post', 0)} posts, {kinds.get('reply', 0)} replies, {kinds.get('repost', 0)} reposts) ──"))
         return 200, archive_summary()
     except (ValueError, KeyError, json.JSONDecodeError) as e:
-        return 400, {"error": str(e) if isinstance(e, ValueError) else "Não consegui ler esse arquivo."}
+        msg = str(e) if isinstance(e, ValueError) else "Não consegui ler esse arquivo."
+        return 400, {"error": tr(msg, ARCHIVE_ERRORS_EN.get(msg, "Couldn't read that file."))}
     finally:
         try:
             tmp.unlink()
@@ -271,7 +287,11 @@ class Handler(BaseHTTPRequestHandler):
         if not self._host_ok():
             return self._send(403, {"error": "host"})
         if self.path == "/":
-            return self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
+            lang = read_config().get("lang")
+            if lang not in ("pt", "en"):  # first run: follow the browser
+                lang = "pt" if (self.headers.get("Accept-Language") or "pt").lower().startswith("pt") else "en"
+            page = PAGE.replace('<html lang="pt-BR">', f'<html lang="pt-BR" data-lang="{lang}">', 1)
+            return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8")
         if self.path == "/api/config":
             return self._send(200, read_config())
         if self.path == "/api/stats":
@@ -293,7 +313,7 @@ class Handler(BaseHTTPRequestHandler):
                     after = int(self.path.split("after=")[1])
                 except ValueError:
                     pass
-            return self._send(200, {"running": RUNNER.running(), "action": RUNNER.action,
+            return self._send(200, {"running": RUNNER.running(), "action": RUNNER.action, "cmd": RUNNER.cmd,
                                     "lines": RUNNER.since(after)})
         self._send(404, {"error": "not found"})
 
@@ -316,24 +336,24 @@ class Handler(BaseHTTPRequestHandler):
             limit = int(body.get("limit") or 0)
             extra = ["--limit", str(limit)] if limit > 0 else []
             if what == "dry":
-                ok = RUNNER.start(["run", "--dry-run", *extra], "Simulação (nada é apagado)")
+                ok = RUNNER.start(["run", "--dry-run", *extra], tr("Simulação (nada é apagado)", "Dry run (nothing is deleted)"))
             elif what == "run":
-                ok = RUNNER.start(["run", *extra], "Limpeza para valer")
+                ok = RUNNER.start(["run", *extra], tr("Limpeza para valer", "Cleanup for real"))
             elif what in UNFOLLOW:
-                who, label = UNFOLLOW[what]
+                who, pt, en = UNFOLLOW[what]
                 dry = ["--dry-run"] if body.get("dry") else []
                 ok = RUNNER.start(["unfollow", "--who", who, *dry, *extra],
-                                  label + (" (simulação)" if dry else ""))
+                                  tr(pt, en) + (tr(" (simulação)", " (dry run)") if dry else ""))
             elif what == "nonfollowers":
-                ok = RUNNER.start(["nonfollowers"], "Vendo quem não te segue")
+                ok = RUNNER.start(["nonfollowers"], tr("Vendo quem não te segue", "Checking who doesn't follow you back"))
             elif what == "followers":
-                ok = RUNNER.start(["followers"], "Vendo quem deixou de te seguir")
+                ok = RUNNER.start(["followers"], tr("Vendo quem deixou de te seguir", "Checking who unfollowed you"))
             elif what == "login_new":
-                ok = RUNNER.start(["login", "--new"], "Login no X")
+                ok = RUNNER.start(["login", "--new"], tr("Login no X", "X login"))
             elif what == "login":
-                ok = RUNNER.start(["login"], "Login no X")
+                ok = RUNNER.start(["login"], tr("Login no X", "X login"))
             elif what == "logout":
-                ok = RUNNER.start(["logout"], "Saindo do X")
+                ok = RUNNER.start(["logout"], tr("Saindo do X", "Logging out of X"))
             else:
                 return self._send(400, {"error": "what"})
             return self._send(200 if ok else 409, {"ok": ok})
@@ -472,6 +492,18 @@ PAGE = r"""<!DOCTYPE html>
   .status.on { color: var(--text); background: var(--fire-soft); box-shadow: inset 0 0 0 1px rgba(255,94,58,.35); }
   .status.on i { background: var(--ember); animation: pulse 1.6s ease-in-out infinite; }
   @keyframes pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(255,94,58,.55); } 50% { box-shadow: 0 0 0 6px rgba(255,94,58,0); } }
+
+  .langsw { display: inline-flex; padding: 3px; border-radius: 99px; background: rgba(255,255,255,.05);
+            box-shadow: inset 0 0 0 1px var(--hairline); }
+  .langsw button { border: 0; background: none; color: var(--muted); font: inherit; font-size: .72rem; font-weight: 650;
+                   letter-spacing: .04em; padding: .22rem .6rem; border-radius: 99px; cursor: pointer;
+                   transition: background var(--t-fast) ease-out, color var(--t-fast) ease-out; }
+  .langsw button:hover { color: var(--text); }
+  .langsw button[aria-pressed="true"] { background: rgba(255,255,255,.12); color: var(--text); }
+
+  html:lang(en) .nflist:empty::before { content: "Everyone you follow follows you back."; }
+  html:lang(en) #lostlist:empty::before { content: "Nobody unfollowed you since last time."; }
+  html:lang(en) #log:empty::before { content: "Nothing has run yet. Start with “Dry run”."; }
 
   main { display: grid; grid-template-columns: minmax(360px, 440px) 1fr; gap: 1.25rem;
          padding: 1.5rem 1.75rem 2rem; max-width: 1420px; margin: 0 auto; }
@@ -795,13 +827,14 @@ PAGE = r"""<!DOCTYPE html>
   <span class="acctwrap"><a class="acct" id="hd" target="_blank" rel="noopener noreferrer" title="Abrir seu perfil no X"></a><button class="acctbtn" id="b-acct" type="button" aria-label="Trocar de conta" aria-haspopup="menu" aria-expanded="false" title="Trocar de conta"><svg class="i"><use href="#ic-down"/></svg></button>
     <div class="menu" id="acctmenu" role="menu" hidden></div></span>
   <div class="status" id="pill"><i></i><span id="pilltxt">Parado</span></div>
+  <div class="langsw" role="group" aria-label="Idioma"><button type="button" data-lang="pt" aria-pressed="true">PT</button><button type="button" data-lang="en" aria-pressed="false">EN</button></div>
   <button class="btn sm primary" id="b-login" hidden><svg class="i"><use href="#ic-login"/></svg><span>Entrar no X</span></button>
   <button class="btn sm quiet" id="b-logout" hidden title="Encerra a sessão no X e apaga o login salvo neste computador"><svg class="i"><use href="#ic-logout"/></svg><span>Sair</span></button>
 </header>
 
 <main>
   <div id="loginbar"><div><div class="in">
-    <span>Entre no X na janela do Chrome que abriu (passkey e código 2FA funcionam). Quando aparecer sua timeline, <b>feche aquela janela</b>.</span>
+    <span data-en="Log in to X in the Chrome window that opened (passkeys and 2FA codes work). Once your timeline shows up, <b>close that window</b>.">Entre no X na janela do Chrome que abriu (passkey e código 2FA funcionam). Quando aparecer sua timeline, <b>feche aquela janela</b>.</span>
     <button class="btn sm" id="b-cancel"><svg class="i"><use href="#ic-x"/></svg><span>Cancelar</span></button>
   </div></div></div>
   <section>
@@ -821,9 +854,9 @@ PAGE = r"""<!DOCTYPE html>
           <input type="file" id="archfile" accept=".zip,.js" hidden>
         </div>
         <ol class="steps" id="archhow">
-          <li><span>No X: <b>Configurações → Sua conta → Baixar um arquivo dos seus dados</b>.</span></li>
-          <li><span>Confirme a senha e espere o aviso do X (pode levar de horas a dias).</span></li>
-          <li><span>Baixe o .zip e carregue aqui. Ele lê só a lista de tweets.</span></li>
+          <li><span data-en="On X: <b>Settings → Your account → Download an archive of your data</b>.">No X: <b>Configurações → Sua conta → Baixar um arquivo dos seus dados</b>.</span></li>
+          <li><span data-en="Confirm your password and wait for X's notice (it can take hours to days).">Confirme a senha e espere o aviso do X (pode levar de horas a dias).</span></li>
+          <li><span data-en="Download the .zip and load it here. Only the list of tweets is read.">Baixe o .zip e carregue aqui. Ele lê só a lista de tweets.</span></li>
         </ol>
       </div></div>
     </div>
@@ -838,7 +871,7 @@ PAGE = r"""<!DOCTYPE html>
       <div class="reveal" id="kwbox"><div>
         <div class="chips" id="chips"><input id="kwinput" placeholder="Digite uma palavra e tecle Enter" autocomplete="off"></div>
         <div class="kwcount" id="kwcount"></div>
-        <div class="hint">Apaga só o que tiver <b>qualquer</b> uma destas palavras. Maiúsculas e acentos não importam: <i>cafe</i> pega “CAFÉ”, “#Café”…</div>
+        <div class="hint" data-en="Deletes only what has <b>any</b> of these words. Case and accents don't matter: <i>cafe</i> matches “CAFÉ”, “#Café”…">Apaga só o que tiver <b>qualquer</b> uma destas palavras. Maiúsculas e acentos não importam: <i>cafe</i> pega “CAFÉ”, “#Café”…</div>
       </div></div>
       <div class="rows">
         <label class="row">
@@ -917,12 +950,12 @@ PAGE = r"""<!DOCTYPE html>
       </div>
       <div class="reveal" id="lostbox"><div>
         <div class="nfhead"><span><b id="lostcount"></b><small id="lostwhen"></small></span></div>
-        <div class="nflist" id="lostlist"></div>
+        <div class="nflist" id="lostlist" data-dyn></div>
       </div></div>
       <div class="reveal" id="nfbox"><div>
         <div class="nfhead"><span><b id="nfcount"></b><small id="nfwhen"></small></span>
           <button class="btn sm quiet" id="b-nfcopy" type="button"><svg class="i"><use href="#ic-copy"/></svg><span>Copiar @s</span></button></div>
-        <div class="nflist" id="nflist"></div>
+        <div class="nflist" id="nflist" data-dyn></div>
       </div></div>
       <label class="f" style="margin-top:1rem">Continuar seguindo sempre (um @ por linha)<textarea data-k="keep_following" data-t="list" placeholder="nasa"></textarea></label>
     </div>
@@ -979,7 +1012,7 @@ PAGE = r"""<!DOCTYPE html>
       <h2>Atividade <span class="actions" style="gap:.25rem">
         <button class="btn sm quiet" id="b-copylog" type="button"><svg class="i"><use href="#ic-copy"/></svg><span>Copiar</span></button>
         <button class="btn sm quiet" id="b-clear" type="button"><svg class="i"><use href="#ic-trash"/></svg><span>Limpar</span></button></span></h2>
-      <div id="log"></div>
+      <div id="log" data-dyn></div>
     </div>
   </section>
 </main>
@@ -1018,6 +1051,74 @@ const H = {"Content-Type": "application/json", "X-Painel": "1"};
 const post = (p, b) => fetch(p, {method: "POST", headers: H, body: JSON.stringify(b || {})}).then(r => r.json());
 const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const ico = n => `<svg class="i"><use href="#ic-${n}"/></svg>`;
+
+/* ---------- language (pt / en). Static text is swapped through DICT; text built in JS uses L(pt, en). */
+let lang = document.documentElement.dataset.lang === "en" ? "en" : "pt";
+const L = (pt, en) => lang === "en" ? en : pt;
+const LOC = () => lang === "en" ? "en-US" : "pt-BR";
+const DICT = {
+  "Abrir seu perfil no X": "Open your profile on X", "Trocar de conta": "Switch account", "Idioma": "Language",
+  "Entrar no X": "Log in to X", "Sair": "Log out", "Cancelar": "Cancel",
+  "Encerra a sessão no X e apaga o login salvo neste computador": "Ends your X session and deletes the login saved on this computer",
+  "De onde apagar": "Where to delete from", "Origem": "Source", "Perfil": "Profile", "Arquivo do X": "X archive",
+  "O que apagar": "What to delete", "Modo": "Mode", "Tudo": "Everything", "Só com palavras": "Only with words",
+  "Digite uma palavra e tecle Enter": "Type a word and press Enter",
+  "o que você publicou": "what you posted", "Respostas": "Replies", "suas replies a outras pessoas": "your replies to other people",
+  "desfaz seus retweets": "undoes your retweets", "Curtidas": "Likes", "descurte o que está na aba Curtidas": "unlikes what's on your Likes tab",
+  "Itens salvos": "Bookmarks", "tira tudo dos seus Itens salvos": "removes everything from your Bookmarks",
+  "Só os que flopparam": "Only the flops", "apaga só posts e respostas com poucas curtidas": "deletes only posts and replies with few likes",
+  "Com menos de quantas curtidas": "With fewer than how many likes", "Quem tiver essa quantidade ou mais fica.": "Anything with this many or more stays.",
+  "Só entre datas": "Only between dates", "apaga só o que foi postado nesse período": "deletes only what was posted in this period",
+  "De": "From", "Até": "To",
+  "Deixe um lado vazio para não ter limite nele. Vale para posts, respostas e reposts.": "Leave one side empty for no limit on it. Applies to posts, replies and reposts.",
+  "Seguidores": "Followers", "Deixar de seguir todos": "Unfollow everyone",
+  "todo mundo, menos a lista “continuar seguindo”": "everyone except your “keep following” list",
+  "Deixar de seguir quem não é verificado": "Unfollow non-verified accounts", "quem tem selo continua": "accounts with a checkmark stay",
+  "Deixar de seguir quem não me segue": "Unfollow who doesn't follow me back", "quem te segue de volta continua": "people who follow you back stay",
+  "Deixar de seguir contas fantasmas": "Unfollow ghost accounts",
+  "cara de robô ou abandonada · elas continuam te seguindo": "bot-like or abandoned · they keep following you",
+  "Mostrar quem não me segue de volta": "Show who doesn't follow me back", "só mostra a lista, não muda nada": "only shows the list, changes nothing",
+  "Ver quem deixou de me seguir": "See who unfollowed me", "compara com a última vez · não muda nada": "compares with last time · changes nothing",
+  "Copiar @s": "Copy @s", "Continuar seguindo sempre (um @ por linha)": "Always keep following (one @ per line)",
+  "Proteções": "Protections", "Manter o post fixado": "Keep the pinned post", "Nunca apagar entre datas": "Never delete between dates",
+  "o que foi postado nesse período fica": "what was posted in this period stays", "Só mais antigos que (dias)": "Only older than (days)",
+  "Nunca apagar se tiver estas palavras (uma por linha)": "Never delete if it has these words (one per line)",
+  "“0 dias” = qualquer data.": "“0 days” = any date.", "Ritmo e opções avançadas": "Pace and advanced options",
+  "Espera mínima (s)": "Minimum wait (s)", "Espera máxima (s)": "Maximum wait (s)", "Limite por dia (0 = sem)": "Daily limit (0 = none)",
+  "Ao bater o limite": "When the limit is hit", "Esperar até amanhã": "Wait until tomorrow", "Parar": "Stop",
+  "Pausa longa a cada (de)": "Long break every (from)", "… até (itens)": "… to (items)", "Pausa de (min)": "Break of (min)",
+  "… até (min)": "… to (min)", "Conta (@)": "Account (@)", "IDs para nunca apagar": "IDs to never delete",
+  "Usar a busca do X": "Use X search", "pula direto para o que interessa": "jumps straight to what matters",
+  "Queimados hoje": "Burned today", "Atividade": "Activity", "Copiar": "Copy", "Limpar": "Clear",
+  "0 = sem limite": "0 = no limit", "parar após": "stop after", "itens": "items", "Simular": "Dry run",
+  "Diminuir": "Decrease", "Aumentar": "Increase",
+};
+const ORIG = new WeakMap();
+function applyStatic() {
+  document.documentElement.lang = L("pt-BR", "en");
+  document.querySelectorAll("[data-en]").forEach(el => {
+    if (el.dataset.pt === undefined) el.dataset.pt = el.innerHTML;
+    el.innerHTML = lang === "en" ? el.dataset.en : el.dataset.pt;
+  });
+  const tw = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {acceptNode: t =>
+    t.parentElement.closest("[data-en],[data-dyn],script,style") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT});
+  for (let t; (t = tw.nextNode());) {
+    if (!ORIG.has(t)) ORIG.set(t, t.nodeValue);
+    const o = ORIG.get(t), k = o.trim();
+    if (k && k in DICT) t.nodeValue = lang === "en" ? o.replace(k, DICT[k]) : o;
+  }
+  document.querySelectorAll("[title],[aria-label],[placeholder]").forEach(el => {
+    if (el.closest("[data-dyn]")) return;
+    for (const a of ["title", "aria-label", "placeholder"]) {
+      if (!el.hasAttribute(a)) continue;
+      const key = "pt" + a.replace("-", "");
+      if (el.dataset[key] === undefined) el.dataset[key] = el.getAttribute(a);
+      const o = el.dataset[key];
+      el.setAttribute(a, lang === "en" ? (DICT[o] ?? o) : o);
+    }
+  });
+  document.querySelectorAll(".langsw button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.lang === lang)));
+}
 let cfg = {}, after = 0, running = false, words = [], mode = "all", saveTimer;
 
 /* ---------- steppers for every number field */
@@ -1035,6 +1136,7 @@ document.querySelectorAll('input[type=number]').forEach(inp => {
   };
   minus.onclick = () => bump(-1); plus.onclick = () => bump(1);
 });
+applyStatic();
 
 /* ---------- toast + confirm sheet */
 function toast(msg) {
@@ -1066,14 +1168,15 @@ function refreshCount() {
     const box = $("#kwcount");
     if (!words.length) { box.innerHTML = ""; return; }
     const r = await post("/api/count", {words});
-    const n = x => (x || 0).toLocaleString("pt-BR");
+    const n = x => (x || 0).toLocaleString(LOC());
     box.classList.toggle("dim", !r.loaded);
-    if (!r.loaded) { box.textContent = "Carregue o arquivo do X (em “De onde apagar”) para ver quantos tweets têm essas palavras."; return; }
+    if (!r.loaded) { box.textContent = L("Carregue o arquivo do X (em “De onde apagar”) para ver quantos tweets têm essas palavras.", "Load your X archive (under “Where to delete from”) to see how many tweets have these words."); return; }
     const k = r.kinds || {};
     const pl = (c, one, many) => `${n(c)} ${c === 1 ? one : many}`;
-    const parts = [k.post && pl(k.post, "post", "posts"), k.reply && pl(k.reply, "resposta", "respostas"), k.repost && pl(k.repost, "repost", "reposts")].filter(Boolean);
+    const parts = [k.post && pl(k.post, "post", "posts"), k.reply && pl(k.reply, L("resposta", "reply"), L("respostas", "replies")), k.repost && pl(k.repost, "repost", "reposts")].filter(Boolean);
     const per = words.length > 1 ? Object.entries(r.per).map(([w, c]) => `${esc(w)} ${n(c)}`).join(" · ") : "";
-    box.innerHTML = `No seu arquivo do X: <b>${n(r.total)}</b> ${r.total === 1 ? "tweet tem" : "tweets têm"} ${words.length > 1 ? "alguma dessas palavras" : "essa palavra"}`
+    box.innerHTML = L(`No seu arquivo do X: <b>${n(r.total)}</b> ${r.total === 1 ? "tweet tem" : "tweets têm"} ${words.length > 1 ? "alguma dessas palavras" : "essa palavra"}`,
+                     `In your X archive: <b>${n(r.total)}</b> ${r.total === 1 ? "tweet has" : "tweets have"} ${words.length > 1 ? "one of these words" : "this word"}`)
       + (parts.length || per ? `<small>${[parts.join(", "), per].filter(Boolean).join("  ·  ")}</small>` : "");
   }, 250);
 }
@@ -1082,11 +1185,11 @@ function renderChips() {
   const input = $("#kwinput");
   words.forEach((w, i) => {
     const c = document.createElement("span"); c.className = "chip";
-    c.innerHTML = `${esc(w)}<button type="button" aria-label="Remover ${esc(w)}">${ico("x")}</button>`;
+    c.innerHTML = `${esc(w)}<button type="button" aria-label="${L("Remover", "Remove")} ${esc(w)}">${ico("x")}</button>`;
     c.querySelector("button").onclick = e => { e.stopPropagation(); words.splice(i, 1); renderChips(); renderSummary(); autosave(); };
     input.before(c);
   });
-  input.placeholder = words.length ? "Mais uma…" : "Digite uma palavra e tecle Enter";
+  input.placeholder = words.length ? L("Mais uma…", "One more…") : L("Digite uma palavra e tecle Enter", "Type a word and press Enter");
   refreshCount();
 }
 function addWord(raw) {
@@ -1112,8 +1215,8 @@ function setSource(v, persist = true) {
   document.querySelectorAll("#src button").forEach(b => b.setAttribute("aria-pressed", b.dataset.v === v));
   $("#archbox").classList.toggle("open", v === "archive");
   $("#srchint").textContent = v === "archive"
-    ? "Abre cada tweet do arquivo pelo link direto, até os que o perfil não mostra mais."
-    : "Percorre o que aparece no seu perfil e na busca do X.";
+    ? L("Abre cada tweet do arquivo pelo link direto, até os que o perfil não mostra mais.", "Opens each tweet in the archive by its direct link, even the ones your profile no longer shows.")
+    : L("Percorre o que aparece no seu perfil e na busca do X.", "Goes through what shows up on your profile and in X search.");
   renderSummary(); if (persist) autosave();
 }
 document.querySelectorAll("#src button").forEach(b => b.onclick = () => setSource(b.dataset.v));
@@ -1121,10 +1224,10 @@ async function loadArchive() {
   arch = await (await fetch("/api/archive")).json();
   $("#arch").classList.toggle("ok", !!arch.loaded);
   $("#archhow").style.display = arch.loaded ? "none" : "";
-  const n = x => (x || 0).toLocaleString("pt-BR");
-  $("#archtitle").textContent = arch.loaded ? `${n(arch.total)} itens no arquivo` : "Nenhum arquivo carregado";
-  $("#archsub").textContent = arch.loaded ? `${n(arch.post)} posts · ${n(arch.reply)} respostas · ${n(arch.repost)} reposts` : "Carregue o .zip que o X te mandou";
-  $("#b-arch span").textContent = arch.loaded ? "Trocar" : "Carregar .zip";
+  const n = x => (x || 0).toLocaleString(LOC());
+  $("#archtitle").textContent = arch.loaded ? L(`${n(arch.total)} itens no arquivo`, `${n(arch.total)} items in the archive`) : L("Nenhum arquivo carregado", "No archive loaded");
+  $("#archsub").textContent = arch.loaded ? `${n(arch.post)} posts · ${n(arch.reply)} ${L("respostas", "replies")} · ${n(arch.repost)} reposts` : L("Carregue o .zip que o X te mandou", "Load the .zip X sent you");
+  $("#b-arch span").textContent = arch.loaded ? L("Trocar", "Replace") : L("Carregar .zip", "Load .zip");
   renderSummary(); refreshCount();
 }
 $("#b-arch").onclick = () => $("#archfile").click();
@@ -1132,12 +1235,12 @@ $("#archfile").onchange = async e => {
   const f = e.target.files[0]; e.target.value = "";
   if (!f) return;
   const box = $("#arch"); box.classList.add("busy");
-  $("#archtitle").textContent = "Lendo o arquivo…"; $("#archsub").textContent = f.name;
+  $("#archtitle").textContent = L("Lendo o arquivo…", "Reading the archive…"); $("#archsub").textContent = f.name;
   try {
     const r = await fetch("/api/archive", {method: "POST", headers: {"X-Painel": "1", "X-Filename": encodeURIComponent(f.name)}, body: f});
     const j = await r.json();
-    toast(r.ok ? "Arquivo carregado" : (j.error || "Não consegui ler esse arquivo"));
-  } catch (err) { toast("Falhou ao enviar o arquivo"); }
+    toast(r.ok ? L("Arquivo carregado", "Archive loaded") : (j.error || L("Não consegui ler esse arquivo", "Couldn't read that file")));
+  } catch (err) { toast(L("Falhou ao enviar o arquivo", "Failed to send the file")); }
   box.classList.remove("busy");
   loadArchive(); poll();
 };
@@ -1150,7 +1253,7 @@ function showHandle() {
   const av = acct.avatar
     ? `<img class="av" src="${esc(acct.avatar)}" alt="" referrerpolicy="no-referrer" onerror="this.outerHTML='<span class=&quot;av&quot;>${letter}</span>'">`
     : `<span class="av">${letter}</span>`;
-  $("#hd").innerHTML = h ? `${av}@${esc(h)}${out ? " · desconectado" : ""}` : "";
+  $("#hd").innerHTML = h ? `${av}@${esc(h)}${out ? L(" · desconectado", " · logged out") : ""}` : "";
   $("#hd").classList.toggle("out", out);
   if (h) $("#hd").href = "https://x.com/" + encodeURIComponent(h); else $("#hd").removeAttribute("href");
   $("#b-login").hidden = !!h && !out;
@@ -1164,10 +1267,10 @@ function avatarHtml(a) {
 function renderAcctMenu() {
   const cur = (cfg.handle || "").toLowerCase();
   const list = (acct.accounts || []).map(a => `<button class="mi" role="menuitem" type="button" data-h="${esc(a.handle)}">${avatarHtml(a)}`
-    + `<span><b>@${esc(a.handle)}</b><small class="${a.logged_in === false ? "" : "on"}">${a.logged_in === false ? "desconectada" : "conectada"}</small></span>`
+    + `<span><b>@${esc(a.handle)}</b><small class="${a.logged_in === false ? "" : "on"}">${a.logged_in === false ? L("desconectada", "logged out") : L("conectada", "logged in")}</small></span>`
     + (a.handle.toLowerCase() === cur ? `<svg class="i ok"><use href="#ic-check"/></svg>` : "") + `</button>`).join("");
   $("#acctmenu").innerHTML = list + (list ? `<div class="sep"></div>` : "")
-    + `<button class="mi" role="menuitem" type="button" data-add="1"><span class="plus">${ico("add")}</span><span><b>Adicionar conta</b><small>entra em outra conta do X, com login próprio</small></span></button>`;
+    + `<button class="mi" role="menuitem" type="button" data-add="1"><span class="plus">${ico("add")}</span><span><b>${L("Adicionar conta", "Add account")}</b><small>${L("entra em outra conta do X, com login próprio", "log in to another X account, with its own saved login")}</small></span></button>`;
   $("#acctmenu").querySelectorAll(".mi").forEach(b => b.onclick = () => {
     closeMenu();
     if (b.dataset.add) return start("login_new");
@@ -1184,13 +1287,13 @@ $("#b-acct").onclick = e => {
 document.addEventListener("click", e => { if (!e.target.closest(".acctwrap")) closeMenu(); });
 document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#acctmenu").hidden) { closeMenu(); $("#b-acct").focus(); } });
 async function switchAccount(h) {
-  if (running) return toast("Espere terminar o que está rodando para trocar de conta.");
+  if (running) return toast(L("Espere terminar o que está rodando para trocar de conta.", "Wait for the current task to finish before switching accounts."));
   if ((cfg.handle || "").toLowerCase() === h.toLowerCase()) return;
   $('[data-k="handle"]').value = h;
   await save();
   await loadConfig();
   loadAccount(); loadStats(); loadNonfollowers(); loadFollowers(); loadArchive();
-  toast(`Agora em @${h}`);
+  toast(L(`Agora em @${h}`, `Now on @${h}`));
 }
 async function loadAccount() {
   acct = await (await fetch("/api/account")).json();
@@ -1246,7 +1349,7 @@ function collect() {
 }
 async function save() {
   const c = collect();
-  if (c.min_delay_seconds > c.max_delay_seconds) { toast("A espera mínima não pode ser maior que a máxima"); return false; }
+  if (c.min_delay_seconds > c.max_delay_seconds) { toast(L("A espera mínima não pode ser maior que a máxima", "The minimum wait can't be longer than the maximum")); return false; }
   const prev = cfg.handle;
   cfg = await post("/api/config", c);
   showHandle();
@@ -1258,46 +1361,47 @@ function autosave() { clearTimeout(saveTimer); saveTimer = setTimeout(save, 500)
 document.querySelectorAll("[data-k]").forEach(el => el.addEventListener("change", () => { syncRanges(); renderSummary(); autosave(); }));
 
 /* ---------- plain-language summary of what will happen */
-const br = d => d ? d.split("-").reverse().join("/") : "";
+const br = d => d ? new Date(d + "T00:00").toLocaleDateString(LOC()) : "";
 function rangeText(r) {
   const [a, b] = r || [];
-  if (a && b) return `de <em>${br(a)}</em> a <em>${br(b)}</em>`;
-  if (a) return `a partir de <em>${br(a)}</em>`;
-  if (b) return `até <em>${br(b)}</em>`;
+  if (a && b) return L(`de <em>${br(a)}</em> a <em>${br(b)}</em>`, `from <em>${br(a)}</em> to <em>${br(b)}</em>`);
+  if (a) return L(`a partir de <em>${br(a)}</em>`, `from <em>${br(a)}</em> on`);
+  if (b) return L(`até <em>${br(b)}</em>`, `until <em>${br(b)}</em>`);
   return "";
 }
 function badRange(r) { return r && r[0] && r[1] && r[0] > r[1]; }
 function plan() {
   const c = collect();
-  const kinds = [c.delete_posts && "posts", c.delete_replies && "respostas", c.undo_reposts && "reposts", c.remove_likes && "curtidas",
-                 c.remove_bookmarks && "itens salvos"].filter(Boolean);
-  const list = kinds.length > 1 ? kinds.slice(0, -1).join(", ") + " e " + kinds.at(-1) : (kinds[0] || "");
+  const kinds = [c.delete_posts && "posts", c.delete_replies && L("respostas", "replies"), c.undo_reposts && "reposts",
+                 c.remove_likes && L("curtidas", "likes"), c.remove_bookmarks && L("itens salvos", "bookmarks")].filter(Boolean);
+  const list = kinds.length > 1 ? kinds.slice(0, -1).join(", ") + L(" e ", " and ") + kinds.at(-1) : (kinds[0] || "");
   const only = c.only_between_on ? rangeText(c.only_between) : "";
   const keep = c.keep_between_on ? rangeText(c.keep_between) : "";
-  let age = only ? `postados ${only}` : "";
-  if (c.older_than_days) age = (age ? age + " e " : "") + `com mais de ${c.older_than_days} dias`;
-  const flop = c.keep_if_likes_at_least && (c.delete_posts || c.delete_replies) ? ` Posts e respostas só se tiverem menos de <em>${c.keep_if_likes_at_least}</em> curtidas.` : "";
-  if (!age) age = "de qualquer data";
+  let age = only ? L(`postados ${only}`, `posted ${only}`) : "";
+  if (c.older_than_days) age = (age ? age + L(" e ", " and ") : "") + L(`com mais de ${c.older_than_days} dias`, `older than ${c.older_than_days} days`);
+  const flop = c.keep_if_likes_at_least && (c.delete_posts || c.delete_replies) ? L(` Posts e respostas só se tiverem menos de <em>${c.keep_if_likes_at_least}</em> curtidas.`, ` Posts and replies only if they have fewer than <em>${c.keep_if_likes_at_least}</em> likes.`) : "";
+  if (!age) age = L("de qualquer data", "from any date");
   const kw = c.keyword_mode ? c.only_keywords : [];
   const wl = kw.map(w => `<em>${esc(w)}</em>`);
-  const wtxt = wl.length > 1 ? wl.slice(0, -1).join(", ") + " ou " + wl.at(-1) : wl[0];
+  const wtxt = wl.length > 1 ? wl.slice(0, -1).join(", ") + L(" ou ", " or ") + wl.at(-1) : wl[0];
   let problem = "";
-  if (!kinds.length) problem = "Nada marcado para apagar. Ligue Posts, Respostas, Reposts, Curtidas ou Itens salvos.";
-  else if (c.keyword_mode && !kw.length) problem = "Modo “Só com palavras” sem nenhuma palavra. Digite pelo menos uma.";
-  else if (c.source === "archive" && !arch.loaded) problem = "Escolheu “Arquivo do X”, mas nenhum arquivo foi carregado ainda.";
-  else if (c.only_between_on && !only) problem = "Ligou “Só entre datas”, mas não escolheu nenhuma data.";
-  else if (c.keep_between_on && !keep) problem = "Ligou “Nunca apagar entre datas”, mas não escolheu nenhuma data.";
+  if (!kinds.length) problem = L("Nada marcado para apagar. Ligue Posts, Respostas, Reposts, Curtidas ou Itens salvos.", "Nothing is selected to delete. Turn on Posts, Replies, Reposts, Likes or Bookmarks.");
+  else if (c.keyword_mode && !kw.length) problem = L("Modo “Só com palavras” sem nenhuma palavra. Digite pelo menos uma.", "“Only with words” is on, but has no words. Type at least one.");
+  else if (c.source === "archive" && !arch.loaded) problem = L("Escolheu “Arquivo do X”, mas nenhum arquivo foi carregado ainda.", "You chose “X archive”, but no archive has been loaded yet.");
+  else if (c.only_between_on && !only) problem = L("Ligou “Só entre datas”, mas não escolheu nenhuma data.", "“Only between dates” is on, but no date is set.");
+  else if (c.keep_between_on && !keep) problem = L("Ligou “Nunca apagar entre datas”, mas não escolheu nenhuma data.", "“Never delete between dates” is on, but no date is set.");
   else if (badRange(c.only_between_on && c.only_between) || badRange(c.keep_between_on && c.keep_between))
-    problem = "Uma das datas “De” está depois da data “Até”.";
+    problem = L("Uma das datas “De” está depois da data “Até”.", "One of the “From” dates is after its “To” date.");
   let text = problem || (c.keyword_mode
-    ? `Vai apagar ${list} que contenham ${wtxt}, ${age}.`
-    : `Vai apagar todos os ${list}, ${age}.`)
-    + flop + (keep ? ` O que foi postado ${keep} fica.` : "")
-    + (c.keep_pinned && c.delete_posts ? " O post fixado fica." : "");
+    ? L(`Vai apagar ${list} que contenham ${wtxt}, ${age}.`, `Will delete ${list} containing ${wtxt}, ${age}.`)
+    : L(`Vai apagar todos os ${list}, ${age}.`, `Will delete all ${list}, ${age}.`))
+    + flop + (keep ? L(` O que foi postado ${keep} fica.`, ` What was posted ${keep} stays.`) : "")
+    + (c.keep_pinned && c.delete_posts ? L(" O post fixado fica.", " The pinned post stays.") : "");
   if (!problem && c.source === "archive") {
-    const n = x => (x || 0).toLocaleString("pt-BR");
-    text += ` Pelo arquivo: <em>${n(arch.todo)}</em> ${arch.todo === 1 ? "item" : "itens"} para fazer`
-         + (arch.handled ? `, ${n(arch.handled)} já resolvidos.` : ".");
+    const n = x => (x || 0).toLocaleString(LOC());
+    text += L(` Pelo arquivo: <em>${n(arch.todo)}</em> ${arch.todo === 1 ? "item" : "itens"} para fazer`,
+              ` From the archive: <em>${n(arch.todo)}</em> ${arch.todo === 1 ? "item" : "items"} to do`)
+         + (arch.handled ? L(`, ${n(arch.handled)} já resolvidos.`, `, ${n(arch.handled)} already handled.`) : ".");
   }
   return {c, problem, text, list, age, wtxt, kw};
 }
@@ -1305,12 +1409,18 @@ function renderSummary() {
   const p = plan();
   $("#summarytxt").innerHTML = p.text;
   $("#summary").classList.toggle("empty", !!p.problem);
-  $("#b-run-l").textContent = p.kw.length && p.c.keyword_mode ? `Queimar “${p.kw.length === 1 ? p.kw[0] : p.kw.length + " palavras"}”` : "Queimar";
+  $("#b-run-l").textContent = p.kw.length && p.c.keyword_mode ? `${L("Queimar", "Burn")} “${p.kw.length === 1 ? p.kw[0] : p.kw.length + L(" palavras", " words")}”` : L("Queimar", "Burn");
   if (!running) { $("#b-run").disabled = !!p.problem; $("#b-dry").disabled = !!p.problem; }
 }
 
 /* ---------- run */
-const UNF = {
+const UNF = () => lang === "en" ? {
+  unfollow: ["Unfollow everyone?", "every account"],
+  unfollow_unverified: ["Unfollow non-verified accounts?", "every account <em>without a verified checkmark</em>"],
+  unfollow_nonfollowers: ["Unfollow who doesn't follow you back?", "every account that <em>doesn't follow you back</em>"],
+  unfollow_ghosts: ["Unfollow ghost accounts?", "accounts that look <em>bot-like or abandoned</em> (no photo, or no bio and an @ full of numbers)",
+                    " They aren't removed from your followers: anyone who follows you keeps following you."],
+} : {
   unfollow: ["Deixar de seguir todo mundo?", "todas as contas"],
   unfollow_unverified: ["Deixar de seguir quem não é verificado?", "todas as contas <em>sem selo de verificado</em>"],
   unfollow_nonfollowers: ["Deixar de seguir quem não te segue?", "todas as contas que <em>não te seguem de volta</em>"],
@@ -1325,23 +1435,33 @@ async function start(what) {
   if (what === "run") {
     const p = plan();
     if (p.problem) return toast(p.problem);
-    const ok = await ask(`Queimar o arquivo de @${cfg.handle}?`, p.text, "Isso não pode ser desfeito. Se ainda não simulou, cancele e clique em “Simular” antes.", "Apagar");
+    const ok = await ask(L(`Queimar o arquivo de @${cfg.handle}?`, `Burn @${cfg.handle}'s archive?`), p.text,
+                         L("Isso não pode ser desfeito. Se ainda não simulou, cancele e clique em “Simular” antes.",
+                           "This can't be undone. If you haven't done a dry run yet, cancel and click “Dry run” first."), L("Apagar", "Delete"));
     if (ok !== "yes") return;
   }
-  if (UNF[what]) {
-    const [t, who, note] = UNF[what];
+  const unf = UNF()[what];
+  if (unf) {
+    const [t, who, note] = unf;
     const keepN = (cfg.keep_following || []).length;
-    const ok = await ask(t, `@${esc(cfg.handle)} vai deixar de seguir ${who}` + (keepN ? `, menos ${keepN} da lista “continuar seguindo”.` : ".") + (note || ""),
-                         "Dá para voltar a seguir depois, mas uma por uma. “Simular” só mostra no log quem sairia.", "Deixar de seguir", "Simular");
+    const body = L(`@${esc(cfg.handle)} vai deixar de seguir ${who}` + (keepN ? `, menos ${keepN} da lista “continuar seguindo”.` : "."),
+                   `@${esc(cfg.handle)} will unfollow ${who}` + (keepN ? `, except ${keepN} on the “keep following” list.` : "."));
+    const ok = await ask(t, body + (note || ""),
+                         L("Dá para voltar a seguir depois, mas uma por uma. “Simular” só mostra no log quem sairia.",
+                           "You can follow them again later, but one by one. “Dry run” only lists in the log who would be unfollowed."),
+                         L("Deixar de seguir", "Unfollow"), L("Simular", "Dry run"));
     if (ok !== "yes" && ok !== "alt") return;
     extra.dry = ok === "alt";
   }
   if (what === "logout") {
-    const ok = await ask(`Sair de @${cfg.handle}?`, "Encerra a sessão no próprio X e apaga o login salvo neste computador. Para usar de novo, clique em “Entrar no X”.", "", "Sair");
+    const ok = await ask(L(`Sair de @${cfg.handle}?`, `Log out of @${cfg.handle}?`),
+                         L("Encerra a sessão no próprio X e apaga o login salvo neste computador. Para usar de novo, clique em “Entrar no X”.",
+                           "Ends the session on X itself and deletes the login saved on this computer. To use it again, click “Log in to X”."),
+                         "", L("Sair", "Log out"));
     if (ok !== "yes") return;
   }
   const r = await post("/api/start", {what, limit: +$("#limit").value || 0, ...extra});
-  if (!r.ok) toast("Já tem algo rodando. Pare antes de começar outra coisa.");
+  if (!r.ok) toast(L("Já tem algo rodando. Pare antes de começar outra coisa.", "Something is already running. Stop it before starting something else."));
   poll();
 }
 function cls(t) {
@@ -1362,34 +1482,35 @@ async function poll() {
   if (s.lines.length && atBottom) log.scrollTop = log.scrollHeight;
   const was = running; running = s.running;
   $("#pill").classList.toggle("on", running);
-  $("#pilltxt").textContent = running ? s.action : "Parado";
+  $("#pilltxt").textContent = running ? s.action : L("Parado", "Idle");
   ["#b-dry", "#b-run", "#b-login", "#b-logout"].forEach(b => $(b).disabled = running);
   document.querySelectorAll("button.act").forEach(b => b.disabled = running);
   $("#b-stop").hidden = !running; $("#b-run").hidden = running;
-  $("#loginbar").classList.toggle("show", running && s.action === "Login no X");
+  $("#loginbar").classList.toggle("show", running && s.cmd === "login");
   $("#b-acct").disabled = running;
-  if (running) { lastAction = s.action; loadProgress(); } else { $("#prog").hidden = true; $("#summary").hidden = false; }
+  if (running) { lastAction = s.action; lastCmd = s.cmd || ""; loadProgress(); } else { $("#prog").hidden = true; $("#summary").hidden = false; }
   if (!running) renderSummary();
   if (was && !running) notifyDone([...$("#log").children].slice(-40).map(d => d.textContent));
   if (was && !running) { loadStats(); loadConfig().then(() => { loadAccount(); loadNonfollowers(); loadFollowers(); }); loadArchive(); }
 }
 /* ---------- progress of the current run */
-let lastAction = "";
+let lastAction = "", lastCmd = "";
 const dur = sec => {
-  if (sec < 60) return "menos de 1 min";
+  if (sec < 60) return L("menos de 1 min", "under 1 min");
   const h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
   return h ? `${h}h${String(m).padStart(2, "0")}` : `${m} min`;
 };
 async function loadProgress() {
   const p = await (await fetch("/api/progress")).json();
-  const n = x => (x || 0).toLocaleString("pt-BR");
+  const n = x => (x || 0).toLocaleString(LOC());
   $("#summary").hidden = true; $("#prog").hidden = false;
   if (!p.active) {
-    $("#progtxt").innerHTML = `${esc(lastAction || "Rodando")}…`; $("#progeta").textContent = "";
+    $("#progtxt").innerHTML = `${esc(lastAction || L("Rodando", "Running"))}…`; $("#progeta").textContent = "";
     $("#progbar").classList.add("indet"); return;
   }
   const elapsed = p.now - p.started;
-  const verb = /seguir/i.test(lastAction) ? (p.dry ? "sairiam" : "deixados de seguir") : (p.dry ? "seriam apagados" : "queimados");
+  const verb = lastCmd === "unfollow" ? (p.dry ? L("sairiam", "would be unfollowed") : L("deixados de seguir", "unfollowed"))
+                                      : (p.dry ? L("seriam apagados", "would be deleted") : L("queimados", "burned"));
   const count = p.total ? p.processed : p.done;
   let per;
   if (count >= 3) per = elapsed / count;
@@ -1400,38 +1521,39 @@ async function loadProgress() {
   const target = p.limit && !p.total ? p.limit : p.total;
   if (target) {
     const left = Math.max(0, target - count);
-    let eta = `faltam ~${dur(left * per)}`;
+    let eta = L(`faltam ~${dur(left * per)}`, `~${dur(left * per)} left`);
     if (!p.dry && p.daily_cap) {
       const capLeft = Math.max(0, p.daily_cap - p.today);
-      if (left > capLeft) eta = `passa do limite diário · termina em ~${Math.ceil((left - capLeft) / p.daily_cap) + 1} dias`;
+      if (left > capLeft) eta = L(`passa do limite diário · termina em ~${Math.ceil((left - capLeft) / p.daily_cap) + 1} dias`, `goes past the daily limit · done in ~${Math.ceil((left - capLeft) / p.daily_cap) + 1} days`);
     }
-    $("#progtxt").innerHTML = `<b>${n(count)}</b> de <b>${n(target)}</b> ${p.dry ? "simulados" : "feitos"}`;
-    $("#progeta").textContent = left ? eta : "terminando…";
+    $("#progtxt").innerHTML = L(`<b>${n(count)}</b> de <b>${n(target)}</b> ${p.dry ? "simulados" : "feitos"}`, `<b>${n(count)}</b> of <b>${n(target)}</b> ${p.dry ? "simulated" : "done"}`);
+    $("#progeta").textContent = left ? eta : L("terminando…", "finishing…");
     $("#progbar").classList.remove("indet");
     $("#progfill").style.width = `${Math.min(100, 100 * count / target).toFixed(1)}%`;
   } else {
-    $("#progtxt").innerHTML = `<b>${n(p.done)}</b> ${verb} nesta rodada`;
-    $("#progeta").textContent = p.done >= 3 ? `~${n(Math.round(3600 / per))} por hora · rodando há ${dur(elapsed)}` : `rodando há ${dur(elapsed)}`;
+    $("#progtxt").innerHTML = `<b>${n(p.done)}</b> ${verb} ${L("nesta rodada", "this run")}`;
+    $("#progeta").textContent = p.done >= 3 ? L(`~${n(Math.round(3600 / per))} por hora · rodando há ${dur(elapsed)}`, `~${n(Math.round(3600 / per))} per hour · running for ${dur(elapsed)}`)
+                                    : L(`rodando há ${dur(elapsed)}`, `running for ${dur(elapsed)}`);
     $("#progbar").classList.add("indet");
   }
 }
 function notifyDone(lines) {
   const fin = [...lines].reverse().find(t => /^(Finished|Done|Limit reached|Logged|Daily cap)/.test(t.replace(/^\[[^\]]+\]\s*/, "")));
-  const body = `${lastAction || "A rodada"} terminou.` + (fin ? " " + fin.replace(/^\[[^\]]+\]\s*/, "") : "");
+  const body = L(`${lastAction || "A rodada"} terminou.`, `${lastAction || "The run"} finished.`) + (fin ? " " + fin.replace(/^\[[^\]]+\]\s*/, "") : "");
   if (document.hidden && "Notification" in window && Notification.permission === "granted")
     new Notification("Queima de Arquivo X", {body, icon: document.querySelector('link[rel=icon]').href});
-  else toast(`${lastAction || "A rodada"} terminou`);
+  else toast(L(`${lastAction || "A rodada"} terminou`, `${lastAction || "The run"} finished`));
 }
 
 async function loadStats() {
   const s = await (await fetch("/api/stats")).json();
   const t = s.today || {}, a = s.all || {};
-  const n = x => (x || 0).toLocaleString("pt-BR");
+  const n = x => (x || 0).toLocaleString(LOC());
   const box = (k, l, c, hero) => `<div class="stat${hero ? " hero" : ""}"><span class="k"><i style="background:${c}"></i>${l}</span>`
-    + `<b>${n(t[k])}</b><small>${n(a[k])} no total</small></div>`;
-  $("#stats").innerHTML = box("total", "Total", "#ff5e3a", 1) + box("post", "Posts", "#ffb36b") + box("reply", "Respostas", "#d39bff")
-    + box("repost", "Reposts", "#6be3a2") + box("like", "Curtidas", "#ff7d9c") + box("bookmark", "Salvos", "#6cb4ff")
-    + box("follow", "Seguindo", "#ffc46b");
+    + `<b>${n(t[k])}</b><small>${n(a[k])} ${L("no total", "in total")}</small></div>`;
+  $("#stats").innerHTML = box("total", "Total", "#ff5e3a", 1) + box("post", "Posts", "#ffb36b") + box("reply", L("Respostas", "Replies"), "#d39bff")
+    + box("repost", "Reposts", "#6be3a2") + box("like", L("Curtidas", "Likes"), "#ff7d9c") + box("bookmark", L("Salvos", "Bookmarks"), "#6cb4ff")
+    + box("follow", L("Seguindo", "Following"), "#ffc46b");
 }
 
 /* ---------- who doesn't follow back */
@@ -1441,9 +1563,10 @@ async function loadNonfollowers() {
   $("#nfbox").classList.toggle("open", !!nf.loaded);
   if (!nf.loaded) return;
   const u = nf.users || [];
-  $("#nfcount").textContent = `${u.length.toLocaleString("pt-BR")} ${u.length === 1 ? "conta não te segue" : "contas não te seguem"} de volta`;
+  $("#nfcount").textContent = L(`${u.length.toLocaleString(LOC())} ${u.length === 1 ? "conta não te segue" : "contas não te seguem"} de volta`,
+    `${u.length.toLocaleString(LOC())} ${u.length === 1 ? "account doesn't" : "accounts don't"} follow you back`);
   const when = new Date(nf.at);
-  $("#nfwhen").textContent = `de ${(nf.checked || 0).toLocaleString("pt-BR")} que você segue · visto em ${when.toLocaleDateString("pt-BR")} ${when.toLocaleTimeString("pt-BR", {hour: "2-digit", minute: "2-digit"})}`;
+  $("#nfwhen").textContent = `${L("de", "out of")} ${(nf.checked || 0).toLocaleString(LOC())} ${L("que você segue · visto em", "you follow · checked")} ${when.toLocaleDateString(LOC())} ${when.toLocaleTimeString(LOC(), {hour: "2-digit", minute: "2-digit"})}`;
   $("#nflist").innerHTML = u.map(x => `<a class="nf" href="https://x.com/${encodeURIComponent(x.handle)}" target="_blank" rel="noopener noreferrer">`
     + (x.avatar ? `<img src="${esc(x.avatar)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="ph"></span>`)
     + `<span><b>${esc(x.name || x.handle)}${x.verified ? ico("badge") : ""}</b><small>@${esc(x.handle)}</small></span></a>`).join("");
@@ -1457,23 +1580,24 @@ async function loadFollowers() {
   const f = await (await fetch("/api/followers")).json();
   $("#lostbox").classList.toggle("open", !!f.loaded);
   if (!f.loaded) return;
-  const n = x => (x || 0).toLocaleString("pt-BR");
-  const when = t => { const d = new Date(t); return `${d.toLocaleDateString("pt-BR")} ${d.toLocaleTimeString("pt-BR", {hour: "2-digit", minute: "2-digit"})}`; };
+  const n = x => (x || 0).toLocaleString(LOC());
+  const when = t => { const d = new Date(t); return `${d.toLocaleDateString(LOC())} ${d.toLocaleTimeString(LOC(), {hour: "2-digit", minute: "2-digit"})}`; };
   const last = f.last;
   $("#lostlist").classList.toggle("first", !last);
   if (!last) {
-    $("#lostcount").textContent = `${n(f.count)} seguidores guardados`;
-    $("#lostwhen").textContent = `em ${when(f.at)} · na próxima vez mostro quem saiu`;
+    $("#lostcount").textContent = L(`${n(f.count)} seguidores guardados`, `${n(f.count)} followers saved`);
+    $("#lostwhen").textContent = L(`em ${when(f.at)} · na próxima vez mostro quem saiu`, `on ${when(f.at)} · next time it shows who left`);
     $("#lostlist").innerHTML = ""; return;
   }
   const lost = last.lost || [];
-  $("#lostcount").textContent = `${n(lost.length)} ${lost.length === 1 ? "deixou" : "deixaram"} de te seguir`;
-  $("#lostwhen").textContent = `de ${when(last.since)} até ${when(last.at)} · ${n(last.gained)} novos · ${n(f.count)} seguidores agora`;
+  $("#lostcount").textContent = L(`${n(lost.length)} ${lost.length === 1 ? "deixou" : "deixaram"} de te seguir`, `${n(lost.length)} unfollowed you`);
+  $("#lostwhen").textContent = L(`de ${when(last.since)} até ${when(last.at)} · ${n(last.gained)} novos · ${n(f.count)} seguidores agora`,
+    `from ${when(last.since)} to ${when(last.at)} · ${n(last.gained)} new · ${n(f.count)} followers now`);
   $("#lostlist").innerHTML = userRows(lost);
 }
 $("#b-nfcopy").onclick = () => {
   const txt = (nf.users || []).map(x => "@" + x.handle).join("\n");
-  navigator.clipboard.writeText(txt).then(() => toast("Lista copiada"), () => toast("Não consegui copiar"));
+  navigator.clipboard.writeText(txt).then(() => toast(L("Lista copiada", "List copied")), () => toast(L("Não consegui copiar", "Couldn't copy")));
 };
 document.querySelectorAll("button.act").forEach(b => b.onclick = () => start(b.dataset.f));
 
@@ -1486,11 +1610,24 @@ $("#b-cancel").onclick = () => post("/api/stop").then(poll);
 $("#b-clear").onclick = () => { $("#log").innerHTML = ""; };
 $("#b-copylog").onclick = () => {
   const txt = [...$("#log").children].map(d => d.textContent).join("\n");
-  if (!txt) return toast("Nada para copiar ainda");
-  navigator.clipboard.writeText(txt).then(() => toast("Atividade copiada"), () => toast("Não consegui copiar"));
+  if (!txt) return toast(L("Nada para copiar ainda", "Nothing to copy yet"));
+  navigator.clipboard.writeText(txt).then(() => toast(L("Atividade copiada", "Activity copied")), () => toast(L("Não consegui copiar", "Couldn't copy")));
 };
 
-loadConfig().then(() => { loadArchive(); loadAccount(); loadNonfollowers(); loadFollowers(); }); loadStats(); poll();
+async function setLang(v) {
+  if (v === lang) return;
+  lang = v; applyStatic();
+  renderChips(); setSource(source, false); setMode(mode, false); showHandle();
+  loadArchive(); loadStats(); loadNonfollowers(); loadFollowers(); poll();
+  if (running) loadProgress();
+  cfg = await post("/api/config", {lang: v});
+}
+document.querySelectorAll(".langsw button").forEach(b => b.onclick = () => setLang(b.dataset.lang));
+
+loadConfig().then(() => {
+  if (cfg.lang !== lang) post("/api/config", {lang});   /* first run: keep the language the page opened in */
+  loadArchive(); loadAccount(); loadNonfollowers(); loadFollowers();
+}); loadStats(); poll();
 setInterval(poll, 1500);
 setInterval(() => { if (running) { loadStats(); if (!acct.avatar) loadAccount(); } }, 10000);
 </script>
