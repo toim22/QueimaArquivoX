@@ -1,0 +1,37 @@
+# =====================================================================
+#  NADA PESSOAL VAI PARA O GIT.
+#  Tudo que é seu (login do X, configurações, progresso, log, listas de
+#  seguidores, arquivo do X) fica na pasta dados/, que é ignorada inteira.
+# =====================================================================
+dados/
+
+# Python, Playwright e Chromium instalados pelo instalar.bat (binários, refeitos a qualquer hora)
+runtime/
+
+# Rede de segurança: se algum arquivo pessoal aparecer fora de dados/, também fica de fora.
+config.json
+progress.json
+progress.tmp
+*.log
+account.json
+accounts.json
+archive-tweets.json
+archive-upload.tmp
+run-status.json
+seguidores.json
+nao-seguem.json
+browser-profile/
+browser-profiles/
+*.zip
+tweets.js
+tweet.js
+*.tmp
+
+# Lixo do Python e do sistema
+__pycache__/
+*.pyc
+.venv/
+venv/
+Thumbs.db
+desktop.ini
+.DS_Store
