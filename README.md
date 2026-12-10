@@ -108,6 +108,10 @@ who left since the last read. If X loads only part of the list, that read is
 thrown away so nobody gets blamed by mistake.
 Command line: `unfollow --who ghosts` and `followers`.
 
+**Verified only:** both lists (who doesn't follow you back and who unfollowed you) have
+a "Verified only" button that shows just the accounts with a checkmark. "Copy @s"
+copies what is being shown.
+
 **Multiple accounts:** the small arrow next to your profile, at the top, switches
 accounts and has "Add account". Each account has its own saved login (new ones
 go in `browser-profiles/`; the first one stays in `browser-profile/`), so you can

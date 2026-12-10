@@ -103,6 +103,10 @@ diante, mostra quem saiu desde a última leitura. Se o X carregar só parte da
 lista, essa leitura é descartada para não acusar ninguém por engano.
 Linha de comando: `unfollow --who ghosts` e `followers`.
 
+**Só verificados:** as duas listas (quem não te segue de volta e quem deixou de te
+seguir) têm o botão "Só verificados", que mostra só as contas com selo. "Copiar @s"
+copia o que estiver aparecendo.
+
 **Várias contas:** a setinha ao lado do seu perfil, no topo, troca de conta e
 tem "Adicionar conta". Cada conta tem o próprio login salvo (as novas ficam em
 `browser-profiles/`; a primeira continua em `browser-profile/`), então dá para

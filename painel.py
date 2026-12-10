@@ -614,6 +614,18 @@ PAGE = r"""<!DOCTYPE html>
   .nfhead { display: flex; align-items: center; justify-content: space-between; gap: .6rem; margin-bottom: .55rem; }
   .nfhead b { display: block; font-weight: 650; }
   .nfhead small { color: var(--muted); font-size: .76rem; }
+  .nfhead { flex-wrap: wrap; }
+  .nfhead > span:first-child { flex: 1 1 100%; }
+  .nftools { display: flex; align-items: center; justify-content: space-between; gap: .3rem; flex: 1 1 100%; }
+  .vfilter { display: inline-flex; align-items: center; gap: .35rem; height: 30px; padding: 0 .7rem; border: 0; border-radius: 99px; white-space: nowrap;
+             background: rgba(255,255,255,.05); color: var(--muted); font: inherit; font-size: .78rem; font-weight: 600; cursor: pointer;
+             box-shadow: inset 0 0 0 1px var(--hairline); transition: background var(--t-fast) ease-out, color var(--t-fast) ease-out, transform var(--t-fast) var(--ease); }
+  .vfilter[hidden] { display: none; }
+  .vfilter:hover { color: var(--text); background: rgba(255,255,255,.09); }
+  .vfilter:active { transform: scale(.96); }
+  .vfilter:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(255,94,58,.45); }
+  .vfilter[aria-pressed="true"] { color: #6cb4ff; background: rgba(10,132,255,.16); box-shadow: inset 0 0 0 1px rgba(10,132,255,.4); }
+  .vfilter svg.i { width: 14px; height: 14px; }
   .nflist { max-height: 300px; overflow: auto; border-radius: var(--r-lg); background: var(--field); box-shadow: inset 0 0 0 1px var(--hairline); }
   .nf { display: flex; align-items: center; gap: .7rem; padding: .5rem .8rem; color: inherit; text-decoration: none; }
   .nf + .nf { box-shadow: 0 -1px 0 var(--hairline); }
@@ -626,6 +638,7 @@ PAGE = r"""<!DOCTYPE html>
   .nflist:empty::before { content: "Todo mundo que você segue te segue de volta."; display: block; padding: .9rem; color: var(--muted); }
   #lostlist:empty::before { content: "Ninguém deixou de te seguir desde a última vez."; }
   #lostlist.first:empty { display: none; }
+  .nflist .none { margin: 0; padding: .9rem; color: var(--muted); }
   #lostbox .nfhead { margin-top: .9rem; }
   input[type=date] { color-scheme: dark; }
   input[type=date]::-webkit-calendar-picker-indicator { opacity: .6; cursor: pointer; }
@@ -949,12 +962,14 @@ PAGE = r"""<!DOCTYPE html>
           <svg class="i chev"><use href="#ic-chev"/></svg></button>
       </div>
       <div class="reveal" id="lostbox"><div>
-        <div class="nfhead"><span><b id="lostcount"></b><small id="lostwhen"></small></span></div>
+        <div class="nfhead"><span><b id="lostcount"></b><small id="lostwhen"></small></span>
+          <button class="vfilter" id="b-lostver" type="button" aria-pressed="false" hidden><svg class="i"><use href="#ic-badge"/></svg><span></span></button></div>
         <div class="nflist" id="lostlist" data-dyn></div>
       </div></div>
       <div class="reveal" id="nfbox"><div>
         <div class="nfhead"><span><b id="nfcount"></b><small id="nfwhen"></small></span>
-          <button class="btn sm quiet" id="b-nfcopy" type="button"><svg class="i"><use href="#ic-copy"/></svg><span>Copiar @s</span></button></div>
+          <span class="nftools"><button class="vfilter" id="b-nfver" type="button" aria-pressed="false" hidden><svg class="i"><use href="#ic-badge"/></svg><span></span></button>
+          <button class="btn sm quiet" id="b-nfcopy" type="button"><svg class="i"><use href="#ic-copy"/></svg><span>Copiar @s</span></button></span></div>
         <div class="nflist" id="nflist" data-dyn></div>
       </div></div>
       <label class="f" style="margin-top:1rem">Continuar seguindo sempre (um @ por linha)<textarea data-k="keep_following" data-t="list" placeholder="nasa"></textarea></label>
@@ -1567,15 +1582,28 @@ async function loadNonfollowers() {
     `${u.length.toLocaleString(LOC())} ${u.length === 1 ? "account doesn't" : "accounts don't"} follow you back`);
   const when = new Date(nf.at);
   $("#nfwhen").textContent = `${L("de", "out of")} ${(nf.checked || 0).toLocaleString(LOC())} ${L("que você segue · visto em", "you follow · checked")} ${when.toLocaleDateString(LOC())} ${when.toLocaleTimeString(LOC(), {hour: "2-digit", minute: "2-digit"})}`;
-  $("#nflist").innerHTML = u.map(x => `<a class="nf" href="https://x.com/${encodeURIComponent(x.handle)}" target="_blank" rel="noopener noreferrer">`
-    + (x.avatar ? `<img src="${esc(x.avatar)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="ph"></span>`)
-    + `<span><b>${esc(x.name || x.handle)}${x.verified ? ico("badge") : ""}</b><small>@${esc(x.handle)}</small></span></a>`).join("");
+  renderUsers("nf", u);
 }
 function userRows(list) {
   return list.map(x => `<a class="nf" href="https://x.com/${encodeURIComponent(x.handle)}" target="_blank" rel="noopener noreferrer">`
     + (x.avatar ? `<img src="${esc(x.avatar)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="ph"></span>`)
     + `<span><b>${esc(x.name || x.handle)}${x.verified ? ico("badge") : ""}</b><small>@${esc(x.handle)}</small></span></a>`).join("");
 }
+/* "verified only" filter of each list; it only changes what is shown (and copied) */
+const onlyVer = {nf: false, lost: false};
+const shown = (key, users) => onlyVer[key] ? users.filter(x => x.verified) : users;
+function renderUsers(key, users) {
+  const btn = $(`#b-${key}ver`), count = users.filter(x => x.verified).length;
+  btn.hidden = !users.length;
+  btn.setAttribute("aria-pressed", String(onlyVer[key]));
+  btn.querySelector("span").textContent = `${L("Só verificados", "Verified only")} · ${count.toLocaleString(LOC())}`;
+  const list = shown(key, users);
+  $(`#${key}list`).innerHTML = users.length && !list.length
+    ? `<p class="none">${L("Nenhum verificado nesta lista.", "No verified accounts in this list.")}</p>` : userRows(list);
+}
+let lostUsers = [];
+$("#b-nfver").onclick = () => { onlyVer.nf = !onlyVer.nf; renderUsers("nf", nf.users || []); $("#nflist").scrollTop = 0; };
+$("#b-lostver").onclick = () => { onlyVer.lost = !onlyVer.lost; renderUsers("lost", lostUsers); $("#lostlist").scrollTop = 0; };
 async function loadFollowers() {
   const f = await (await fetch("/api/followers")).json();
   $("#lostbox").classList.toggle("open", !!f.loaded);
@@ -1587,16 +1615,16 @@ async function loadFollowers() {
   if (!last) {
     $("#lostcount").textContent = L(`${n(f.count)} seguidores guardados`, `${n(f.count)} followers saved`);
     $("#lostwhen").textContent = L(`em ${when(f.at)} · na próxima vez mostro quem saiu`, `on ${when(f.at)} · next time it shows who left`);
-    $("#lostlist").innerHTML = ""; return;
+    lostUsers = []; renderUsers("lost", lostUsers); return;
   }
-  const lost = last.lost || [];
+  const lost = lostUsers = last.lost || [];
   $("#lostcount").textContent = L(`${n(lost.length)} ${lost.length === 1 ? "deixou" : "deixaram"} de te seguir`, `${n(lost.length)} unfollowed you`);
   $("#lostwhen").textContent = L(`de ${when(last.since)} até ${when(last.at)} · ${n(last.gained)} novos · ${n(f.count)} seguidores agora`,
     `from ${when(last.since)} to ${when(last.at)} · ${n(last.gained)} new · ${n(f.count)} followers now`);
-  $("#lostlist").innerHTML = userRows(lost);
+  renderUsers("lost", lost);
 }
 $("#b-nfcopy").onclick = () => {
-  const txt = (nf.users || []).map(x => "@" + x.handle).join("\n");
+  const txt = shown("nf", nf.users || []).map(x => "@" + x.handle).join("\n");
   navigator.clipboard.writeText(txt).then(() => toast(L("Lista copiada", "List copied")), () => toast(L("Não consegui copiar", "Couldn't copy")));
 };
 document.querySelectorAll("button.act").forEach(b => b.onclick = () => start(b.dataset.f));
