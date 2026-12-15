@@ -122,9 +122,11 @@ de baixo mostra o progresso e o tempo que falta, e o Windows avisa quando termin
 **Idioma:** o botão PT | EN no topo troca o painel entre português e inglês. Na primeira vez ele segue o idioma do navegador; a escolha fica em `config.json` (`lang`).
 
 **Entrar e Sair:** os dois ficam na barra de cima. "Sair" encerra a sessão no
-próprio X (o login salvo deixa de valer lá também) e apaga os cookies deste
-programa (`x_cleaner.py logout`). Bom para quando você não vai usar por um tempo.
-A foto do perfil no topo vem do X e fica guardada em `account.json`.
+próprio X, apaga a pasta do Chrome daquela conta em `dados/` (cookies e tudo que
+a mantém conectada) e tira a conta da lista. Se a página do X falhar ou a janela
+for fechada, o login deste computador é apagado do mesmo jeito. Seu Chrome normal
+não muda, e o progresso fica guardado. Se a sessão já tiver caído, o botão vira
+"Remover conta". Linha de comando: `x_cleaner.py logout`.
 
 ## Apagar a partir do arquivo do X
 

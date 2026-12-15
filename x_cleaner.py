@@ -495,8 +495,15 @@ def detect_handle(page):
         return ""
 
 
+def has_session(page):
+    """X's login cookie. Without it X just shows its public home page, with no /login in the address."""
+    return any(c["name"] == "auth_token" for c in page.context.cookies(BASE_URL))
+
+
 def is_logged_out(page):
-    return "/login" in page.url or "/i/flow/login" in page.url or "/logout" in page.url
+    if "/login" in page.url or "/logout" in page.url:
+        return True
+    return BASE_URL == "https://x.com" and not has_session(page)
 
 
 def read_avatar(page):
@@ -1262,30 +1269,79 @@ def cmd_login(cfg, new=False):
     log(f"Logged in as @{handle}. Session saved.")
 
 
-def cmd_logout(cfg):
-    """Log out on X itself (that ends the session on X's side too), then wipe this tool's cookies."""
-    log("Logging out of X...")
+def end_x_session(cfg):
+    """Press "Log out" on X. True when X dropped the session (or there was none)."""
     with sync_playwright() as pw:
         ctx = open_browser(pw, cfg)
-        page = ctx.pages[0] if ctx.pages else ctx.new_page()
         try:
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            if not has_session(page):
+                return True
             safe_goto(page, f"{BASE_URL}/logout")
-            time.sleep(3)
-            try:
-                page.locator('[data-testid="confirmationSheetConfirm"]').click(timeout=15000)
-                page.wait_for_url(re.compile(r"/(login|i/flow|$)"), timeout=20000)
-                time.sleep(2)
-                log("X ended the session.")
-            except (PWTimeout, PWError):
-                log("X didn't show the logout button (maybe already logged out).")
-            ctx.clear_cookies()
+            confirm = page.locator('[data-testid="confirmationSheetConfirm"]').or_(
+                page.get_by_role("button", name=re.compile(r"^\s*(log out|sair)\s*$", re.I))).first
+            confirm.click(timeout=15000)
+            for _ in range(20):
+                if not has_session(page):
+                    return True
+                page.wait_for_timeout(500)
+            return False
         finally:
             try:
                 ctx.close()
             except PWError:
                 pass
-    save_account(cfg["handle"], logged_in=False, avatar="")
-    log("Logged out. The X session saved on this computer was erased.")
+
+
+def erase_profile(profile):
+    """Delete an account's Chrome folder: cookies, site data, everything that keeps it logged in."""
+    profile, base = Path(profile).resolve(), DATA_DIR.resolve()
+    if profile != PROFILE_DIR.resolve() and profile.parent != PROFILES_DIR.resolve():
+        raise ValueError(f"not a profile folder of this tool: {profile.relative_to(base) if base in profile.parents else profile.name}")
+    close_profile_chrome()
+    for _ in range(10):      # Chrome may take a moment to let go of its files
+        shutil.rmtree(profile, ignore_errors=True)
+        if not profile.exists():
+            return True
+        time.sleep(1)
+    return False
+
+
+def forget_account(handle):
+    """Take the account off the list and select another logged-in one, if any."""
+    data = load_accounts()
+    data.pop(handle.lower(), None)
+    ACCOUNTS_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    if (_read_json(ACCOUNT_FILE, {}).get("handle") or "").lower() == handle.lower():
+        ACCOUNT_FILE.unlink(missing_ok=True)
+    other = next((a["handle"] for a in data.values() if a.get("logged_in")), "")
+    save_config_value("handle", other)
+    return other
+
+
+def cmd_logout(cfg):
+    """End the session on X, then erase this account's login here and take it off the list.
+    The local part always happens, even if X's page fails or its window gets closed."""
+    handle = cfg["handle"]
+    if not handle:
+        sys.exit("No account selected.")
+    profile = profile_for(handle)
+    log(f"Logging out of @{handle}...")
+    ended = True
+    if profile.exists() and load_accounts().get(handle.lower(), {}).get("logged_in") is not False:
+        try:
+            ended = end_x_session(cfg)
+        except Exception as e:      # whatever happens on X's page, the local login still has to go
+            ended = False
+            log(f"X's logout page didn't work ({(str(e).splitlines() or ['?'])[0][:80]}). Erasing the login here anyway.")
+    if not erase_profile(profile):
+        save_account(handle, logged_in=False, avatar="")
+        log("Error: some login files are in use and couldn't be erased. Close the Chrome window this program opened and try again.")
+        sys.exit(1)
+    other = forget_account(handle)
+    log(f"Logged out. @{handle}'s login was erased from this computer." + (f" Now on @{other}." if other else ""))
+    if not ended:
+        log("X didn't confirm it ended the session. To end it there too: X > Settings > Security > Apps and sessions > Sessions.")
 
 
 def cmd_login_automated(cfg):

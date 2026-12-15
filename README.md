@@ -125,9 +125,11 @@ shows the progress and the time left, and Windows lets you know when it finishes
 (if you allow the browser's notifications).
 
 **Log in and Log out:** both are in the top bar. "Log out" ends the session on X
-itself (the saved login stops working there too) and deletes this program's
-cookies (`x_cleaner.py logout`). Good for when you won't use it for a while.
-The profile photo at the top comes from X and is kept in `account.json`.
+itself, deletes that account's Chrome folder in `dados/` (cookies and everything
+that keeps it logged in) and takes the account off the list. If X's page fails or
+the window gets closed, the login on this computer is erased anyway. Your normal
+Chrome isn't affected, and your progress is kept. If the session is already gone,
+the button becomes "Remove account". Command line: `x_cleaner.py logout`.
 
 ## Deleting from your X archive
 

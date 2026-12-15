@@ -1272,7 +1272,8 @@ function showHandle() {
   $("#hd").classList.toggle("out", out);
   if (h) $("#hd").href = "https://x.com/" + encodeURIComponent(h); else $("#hd").removeAttribute("href");
   $("#b-login").hidden = !!h && !out;
-  $("#b-logout").hidden = !h || out;
+  $("#b-logout").hidden = !h;
+  $("#b-logout span").textContent = out ? L("Remover conta", "Remove account") : L("Sair", "Log out");
   renderAcctMenu();
 }
 function avatarHtml(a) {
@@ -1469,10 +1470,10 @@ async function start(what) {
     extra.dry = ok === "alt";
   }
   if (what === "logout") {
-    const ok = await ask(L(`Sair de @${cfg.handle}?`, `Log out of @${cfg.handle}?`),
-                         L("Encerra a sessão no próprio X e apaga o login salvo neste computador. Para usar de novo, clique em “Entrar no X”.",
-                           "Ends the session on X itself and deletes the login saved on this computer. To use it again, click “Log in to X”."),
-                         "", L("Sair", "Log out"));
+    const ok = await ask(acct.logged_in === false ? L(`Remover @${cfg.handle}?`, `Remove @${cfg.handle}?`) : L(`Sair de @${cfg.handle}?`, `Log out of @${cfg.handle}?`),
+                         L("Encerra a sessão no X, apaga os cookies e tudo que mantém esta conta conectada neste programa, e tira a conta da lista. Seu Chrome normal não muda. Para usar de novo, é só entrar outra vez.",
+                           "Ends the session on X, deletes the cookies and everything that keeps this account logged in to this program, and takes the account off the list. Your normal Chrome isn't affected. To use it again, just log in."),
+                         "", acct.logged_in === false ? L("Remover", "Remove") : L("Sair", "Log out"));
     if (ok !== "yes") return;
   }
   const r = await post("/api/start", {what, limit: +$("#limit").value || 0, ...extra});
@@ -1491,6 +1492,7 @@ async function poll() {
   const s = await (await fetch("/api/status?after=" + after)).json();
   const log = $("#log"), atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
   for (const l of s.lines) {
+    if (l.n <= after) continue;   /* two polls can overlap */
     const d = document.createElement("div"); d.className = cls(l.t); d.textContent = l.t; log.appendChild(d); after = l.n;
   }
   while (log.childNodes.length > 1500) log.removeChild(log.firstChild);
