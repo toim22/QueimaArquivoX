@@ -552,85 +552,143 @@ def read_avatar(page):
     return re.sub(r"_(normal|mini)\.", "_bigger.", src)
 
 
+# X's web page changed in Dec 2026: the old data-testid markers are gone. The code below reads both
+# the new page (ids ending in -time/-text/-social, data-engagement-action, aria-pressed) and the old one.
 EXTRACT_JS = r"""
 () => {
   const out = [];
-  for (const art of document.querySelectorAll('article[data-testid="tweet"]')) {
-    const t = art.querySelector('a[href*="/status/"] time');
-    if (!t) continue;
-    const a = t.closest('a');
-    const href = a.getAttribute('href') || '';
-    const m = href.match(/^\/([^\/]+)\/status\/(\d+)/);
+  const tops = [...document.querySelectorAll('article')].filter(a => !a.parentElement || !a.parentElement.closest('article'));
+  for (const outer of tops) {
+    // a repost is the reposted post inside an outer article that only says "You reposted"
+    const hasTime = a => [...a.querySelectorAll('a[id$="-time"], a[href*="/status/"] time')].some(e => e.closest('article') === a);
+    const art = hasTime(outer) ? outer : ([...outer.querySelectorAll('article')].find(hasTime) || outer);
+    const own = sel => [...art.querySelectorAll(sel)].filter(e => e.closest('article') === art);
+    const one = sel => own(sel)[0] || null;
+    let a = one('a[id$="-time"][href*="/status/"]'), time = '';
+    if (!a) {
+      const t = one('a[href*="/status/"] time');
+      if (t) { a = t.closest('a'); time = t.getAttribute('datetime') || ''; }
+    }
+    if (!a) continue;
+    const m = (a.getAttribute('href') || '').match(/^\/([^\/]+)\/status\/(\d+)/);
     if (!m) continue;
-    const sc = art.querySelector('[data-testid="socialContext"]');
-    const likeBtn = art.querySelector('[data-testid="like"],[data-testid="unlike"]');
+    if (!time) {   // the new page shows "3h" or "Dec 19"; the post's id holds its exact time
+      try { time = new Date(Number(BigInt(m[2]) >> 22n) + 1288834974657).toISOString(); } catch (e) {}
+    }
+    const sc = one('[id$="-social"]') || one('[data-testid="socialContext"]')
+            || [...outer.querySelectorAll('[id$="-social"]')].find(e => !e.closest('article') || e.closest('article') === outer);
+    const btn = act => one(`[data-engagement-action="${act}"] button`) || one(`button[data-engagement-action="${act}"]`);
+    const pressed = b => !!b && b.getAttribute('aria-pressed') === 'true';
+    const likeBtn = btn('like') || one('[data-testid="like"],[data-testid="unlike"]');
     let likes = 0;
     if (likeBtn) {
-      const lab = likeBtn.getAttribute('aria-label') || '';
-      const d = lab.match(/\d[\d.,\s]*/);
-      if (d) likes = parseInt(d[0].replace(/[^\d]/g, ''), 10) || 0;
+      const d = (likeBtn.getAttribute('aria-label') || '').match(/(\d[\d.,]*)\s*([KkMm]?)/);
+      if (d) {
+        const mult = {k: 1e3, m: 1e6}[d[2].toLowerCase()] || 1;
+        likes = mult > 1 ? Math.round(parseFloat(d[1].replace(',', '.')) * mult) : parseInt(d[1].replace(/[^\d]/g, ''), 10) || 0;
+      }
     }
-    const txt = art.querySelector('[data-testid="tweetText"]');
+    const txt = one('[id$="-text"]') || one('[data-testid="tweetText"]');
     out.push({
-      href: m[0], author: m[1], id: m[2],
-      time: t.getAttribute('datetime') || '',
+      href: m[0], author: m[1], id: m[2], time,
       social: sc ? sc.innerText : '',
       likes,
       text: txt ? txt.innerText : '',
-      isReply: !!Array.from(art.querySelectorAll('div')).find(d => /^(Replying to|Em resposta a|En respuesta a)/.test(d.innerText || '')),
-      hasUnretweet: !!art.querySelector('[data-testid="unretweet"]'),
-      hasUnlike: !!art.querySelector('[data-testid="unlike"]'),
-      hasUnbookmark: !!art.querySelector('[data-testid="removeBookmark"]'),
+      isReply: !!one('[id$="-reply"]') || !!own('div').find(d => /^(Replying to|Em resposta a|En respuesta a)/.test(d.innerText || '')),
+      hasUnretweet: pressed(btn('retweet')) || !!one('[data-testid="unretweet"]'),
+      hasUnlike: pressed(btn('like')) || !!one('[data-testid="unlike"]'),
+      hasUnbookmark: pressed(btn('bookmark')) || !!one('[data-testid="removeBookmark"]'),
     });
   }
   return out;
 }
 """
-
-
+UNFOLLOW_LABEL = r"^(Unfollow|Deixar de seguir|Dejar de seguir|Ne plus suivre|Entfolgen|Smetti di seguire|Ontvolgen) @"
+FOLLOW_LABEL = r"^(Follow|Seguir|Suivre|Folgen|Segui|Volgen)( back| de volta| también| en retour)? @"
 USERS_JS = r"""
-() => Array.from(document.querySelectorAll('[data-testid="UserCell"]')).map(c => {
-  const btn = c.querySelector('button[data-testid$="-unfollow"], button[data-testid$="-follow"]');
-  const links = Array.from(c.querySelectorAll('a[href^="/"]'))
-    .map(a => a.getAttribute('href')).filter(h => /^\/[A-Za-z0-9_]+$/.test(h));
-  const tid = btn ? btn.getAttribute('data-testid') : '';
-  const nameEl = c.querySelector('a[href^="/"] span');
-  const img = c.querySelector('img[src*="profile_images"]');
-  return {handle: links.length ? links[0].slice(1) : '', testid: tid, following: tid.endsWith('-unfollow'),
-          verified: !!c.querySelector('[data-testid="icon-verified"]'),
-          followsYou: !!c.querySelector('[data-testid="userFollowIndicator"]'),
-          name: nameEl ? nameEl.innerText : '', avatar: img ? img.src : '',
-          defaultAvatar: !img || /default_profile/.test(img.src),
-          bio: (() => {
-            const skip = new Set([nameEl ? nameEl.innerText.trim() : '', links.length ? '@' + links[0].slice(1) : '',
-                                  btn ? btn.innerText.trim() : '']);
-            return c.innerText.split('\n').map(l => l.trim())
-              .filter(l => l && !skip.has(l) && !/^(Follows you|Segue você|Te sigue|Following|Seguindo|Follow|Seguir|Click to Follow.*)$/i.test(l))
-              .join(' ');
-          })()};
-}).filter(u => u.handle && u.testid)
+() => {
+  const UNF = /""" + UNFOLLOW_LABEL + r"""/i, FOL = /""" + FOLLOW_LABEL + r"""/i;
+  const fromCell = (c, handle, btn, following) => {
+    const nameEl = c.querySelector('a[href^="/"] div[dir="auto"], a[href^="/"] span');
+    const img = c.querySelector('img[src*="profile_images"]');
+    const texts = [...c.querySelectorAll('div[dir="auto"]')].filter(d => !d.closest('a'));
+    const bio = texts.length ? texts[texts.length - 1].innerText.trim() : '';
+    return {handle, testid: btn ? 'cell:' + handle : '', following,
+            verified: !!c.querySelector('[data-testid="icon-verified"], [aria-label="Verified account"], [aria-label="Conta verificada"], [aria-label="Cuenta verificada"]'),
+            followsYou: !!c.querySelector('[data-testid="userFollowIndicator"]')
+                        || [...c.querySelectorAll('div,span')].some(e => !e.children.length && /^(Follows you|Segue você|Te sigue|Vous suit|Folgt dir|Ti segue|Volgt jou)$/i.test(e.innerText.trim())),
+            name: nameEl ? nameEl.innerText.trim() : '', avatar: img ? img.src : '',
+            defaultAvatar: !img || /default_profile/.test(img.src), bio};
+  };
+  const out = [];
+  for (const c of document.querySelectorAll('li [role="link"][data-href]')) {            // new page
+    const m = (c.getAttribute('data-href') || '').match(/^\/(\w{1,15})$/);
+    if (!m) continue;
+    const btn = [...c.querySelectorAll('button[aria-label]')].find(b => UNF.test(b.getAttribute('aria-label')) || FOL.test(b.getAttribute('aria-label')));
+    out.push(fromCell(c, m[1], btn, !!btn && UNF.test(btn.getAttribute('aria-label'))));
+  }
+  for (const c of document.querySelectorAll('[data-testid="UserCell"]')) {                // old page
+    const btn = c.querySelector('button[data-testid$="-unfollow"], button[data-testid$="-follow"]');
+    const link = [...c.querySelectorAll('a[href^="/"]')].map(a => a.getAttribute('href')).find(h => /^\/[A-Za-z0-9_]+$/.test(h));
+    if (!link || !btn) continue;
+    const u = fromCell(c, link.slice(1), btn, btn.getAttribute('data-testid').endsWith('-unfollow'));
+    u.testid = btn.getAttribute('data-testid');
+    u.bio = c.innerText.split('\n').map(l => l.trim()).filter(l => l && l !== u.name && l !== '@' + u.handle
+      && !/^(Follows you|Segue você|Te sigue|Following|Seguindo|Follow|Seguir|Click to Follow.*)$/i.test(l)).join(' ');
+    out.push(u);
+  }
+  return out.filter(u => u.handle && u.testid);
+}
 """
 
 
-def do_unfollow(page, testid):
-    btn = page.locator(f'button[data-testid="{testid}"]').first
+def popup_button(page, pattern):
+    """A confirm button inside X's dialog (new page) or its old confirmation sheet."""
+    return page.locator('[data-testid="confirmationSheetConfirm"]').or_(
+        page.locator('[role="dialog"], [role="alertdialog"]').get_by_role("button", name=pattern)).first
+
+
+def do_unfollow(page, u):
+    """Click "Following" on one account in the list, then "Unfollow" in X's confirmation."""
+    words = re.compile(r"^\s*(Unfollow|Deixar de seguir|Dejar de seguir|Ne plus suivre|Entfolgen|Smetti di seguire|Ontvolgen)\s*$", re.I)
+    if u["testid"].startswith("cell:"):
+        h = u["handle"]
+        btn = page.locator(f'li [role="link"][data-href="/{h}"] button[aria-label$="@{h}"]').first
+        if not re.match(UNFOLLOW_LABEL, btn.get_attribute("aria-label", timeout=10000) or "", re.I):
+            return "not-following"
+    else:
+        btn = page.locator(f'button[data-testid="{u["testid"]}"]').first
     btn.scroll_into_view_if_needed(timeout=10000)
     time.sleep(random.uniform(0.6, 1.5))
     btn.click(timeout=10000)
-    page.locator('[data-testid="confirmationSheetConfirm"]').click(timeout=10000)
-    uid = testid[: -len("-unfollow")]
-    page.locator(f'button[data-testid="{uid}-follow"]').first.wait_for(timeout=15000)
-    return "ok"
+    popup_button(page, words).click(timeout=10000)
+    end = time.time() + 15
+    while time.time() < end:      # the button turns into "Follow" once X has done it
+        time.sleep(0.5)
+        if u["testid"].startswith("cell:"):
+            label = btn.get_attribute("aria-label", timeout=3000) if btn.count() else ""
+            if not re.match(UNFOLLOW_LABEL, label or "", re.I):
+                return "ok"
+        elif page.locator(f'button[data-testid="{u["testid"][: -len("-unfollow")]}-follow"]').count():
+            return "ok"
+    raise PWTimeout("X didn't confirm the unfollow")
 
 
 def article_locator(page, href):
-    return page.locator(f'article[data-testid="tweet"]:has(a[href="{href}"] time)').first
+    return page.locator(f'article:not(article article):has(a[id$="-time"][href="{href}"]), '
+                        f'article[data-testid="tweet"]:has(a[href="{href}"] time)').first
+
+
+def status_article(page, tid):
+    """The post itself on its own page (not the replies under it)."""
+    return page.locator(f'article:not(article article):has(a[href$="/status/{tid}"]), '
+                        f'article[data-testid="tweet"]:has(a[href$="/status/{tid}"] time)').first
 
 
 def check_for_errors(page):
     """Raise RateLimited if X is showing an error / throttle message."""
     try:
-        toast = page.locator('[data-testid="toast"]')
+        toast = page.locator('[data-testid="toast"], [role="alert"], [role="status"]')
         if toast.count():
             text = toast.first.inner_text(timeout=1000).lower()
             if any(w in text for w in ("wrong", "limit", "try again", "errado", "límite", "tente")):
@@ -644,39 +702,53 @@ def check_for_errors(page):
 
 # --------------------------------------------------------------------------- actions
 
-def do_delete(page, art, cfg):
-    words = "|".join(re.escape(w) for w in cfg["delete_words"])
+MORE_JS = r"""
+outer => {   // mark the post's own "More" (…) button: the first menu button that isn't a repost/share button
+  const hasTime = a => [...a.querySelectorAll('a[id$="-time"], a[href*="/status/"] time')].some(e => e.closest('article') === a);
+  const art = hasTime(outer) ? outer : ([...outer.querySelectorAll('article')].find(hasTime) || outer);
+  const b = [...art.querySelectorAll('[data-testid="caret"], button[aria-haspopup="menu"]')]
+    .find(e => e.closest('article') === art && !e.closest('[data-engagement-action]') && !e.hasAttribute('data-engagement-action'));
+  if (b) b.setAttribute('data-qax-more', '1');
+  return !!b;
+}
+"""
+
+
+def open_delete(page, art, cfg):
+    """Open the post's menu, pick Delete and confirm. False if the menu has no Delete."""
+    words = re.compile(rf"^\s*({'|'.join(re.escape(w) for w in cfg['delete_words'])})\s*$", re.I)
     art.scroll_into_view_if_needed(timeout=10000)
     time.sleep(random.uniform(0.6, 1.5))
-    art.locator('[data-testid="caret"]').first.click(timeout=10000)
-    item = page.locator('[role="menuitem"]', has_text=re.compile(rf"^\s*({words})\s*$", re.I)).first
+    if not art.evaluate(MORE_JS):
+        raise PWError("post menu button not found")
+    art.locator('[data-qax-more]').first.click(timeout=10000)
+    item = page.locator('[role="menuitem"]', has_text=words).first
     try:
         item.wait_for(timeout=8000)
     except PWTimeout:
         page.keyboard.press("Escape")
-        return "no-delete-option"
+        return False
     time.sleep(random.uniform(0.4, 1.0))
     item.click()
-    page.locator('[data-testid="confirmationSheetConfirm"]').click(timeout=10000)
+    try:
+        popup_button(page, words).click(timeout=10000)
+    except PWTimeout:
+        if art.count():          # no confirmation and still there: it didn't work
+            raise
+    return True
+
+
+def do_delete(page, art, cfg):
+    if not open_delete(page, art, cfg):
+        return "no-delete-option"
     art.wait_for(state="detached", timeout=15000)
     return "ok"
 
 
 def do_delete_on_status(page, art, cfg, tid):
     """Delete the focal post on its own page. X may navigate away afterwards, so accept either signal."""
-    words = "|".join(re.escape(w) for w in cfg["delete_words"])
-    art.scroll_into_view_if_needed(timeout=10000)
-    time.sleep(random.uniform(0.6, 1.5))
-    art.locator('[data-testid="caret"]').first.click(timeout=10000)
-    item = page.locator('[role="menuitem"]', has_text=re.compile(rf"^\s*({words})\s*$", re.I)).first
-    try:
-        item.wait_for(timeout=8000)
-    except PWTimeout:
-        page.keyboard.press("Escape")
+    if not open_delete(page, art, cfg):
         return "no-delete-option"
-    time.sleep(random.uniform(0.4, 1.0))
-    item.click()
-    page.locator('[data-testid="confirmationSheetConfirm"]').click(timeout=10000)
     end = time.time() + 15
     while time.time() < end:
         time.sleep(1)
@@ -687,20 +759,26 @@ def do_delete_on_status(page, art, cfg, tid):
     return "ok" if art.count() == 0 else "still-there"
 
 
-def do_unretweet(page, art):
+def toggle_off(page, art, action, old_on, old_off):
+    """Un-press a like / repost / bookmark button and wait until X shows it un-pressed."""
     art.scroll_into_view_if_needed(timeout=10000)
     time.sleep(random.uniform(0.6, 1.5))
-    art.locator('[data-testid="unretweet"]').first.click(timeout=10000)
-    page.locator('[data-testid="unretweetConfirm"]').click(timeout=10000)
-    art.locator('[data-testid="retweet"]').first.wait_for(timeout=15000)
+    new_on = f'[data-engagement-action="{action}"] button[aria-pressed="true"], button[data-engagement-action="{action}"][aria-pressed="true"]'
+    new_off = new_on.replace('"true"', '"false"')
+    art.locator(f'{new_on}, [data-testid="{old_on}"]').first.click(timeout=10000)
+    return art.locator(f'{new_off}, [data-testid="{old_off}"]').first
+
+
+def do_unretweet(page, art):
+    off = toggle_off(page, art, "retweet", "unretweet", "retweet")
+    undo = re.compile(r"^\s*(Undo repost|Desfazer repost|Deshacer repost|Undo retweet|Desfazer retweet|Annuler le repost)\s*$", re.I)
+    page.locator('[data-testid="unretweetConfirm"]').or_(page.locator('[role="menuitem"]', has_text=undo)).first.click(timeout=10000)
+    off.wait_for(timeout=15000)
     return "ok"
 
 
 def do_unbookmark(page, art):
-    art.scroll_into_view_if_needed(timeout=10000)
-    time.sleep(random.uniform(0.6, 1.5))
-    art.locator('[data-testid="removeBookmark"]').first.click(timeout=10000)
-    art.locator('[data-testid="bookmark"]').first.wait_for(timeout=15000)
+    toggle_off(page, art, "bookmark", "removeBookmark", "bookmark").wait_for(timeout=15000)
     return "ok"
 
 
@@ -712,10 +790,7 @@ def is_ghost(u):
 
 
 def do_unlike(page, art):
-    art.scroll_into_view_if_needed(timeout=10000)
-    time.sleep(random.uniform(0.6, 1.5))
-    art.locator('[data-testid="unlike"]').first.click(timeout=10000)
-    art.locator('[data-testid="like"]').first.wait_for(timeout=15000)
+    toggle_off(page, art, "like", "unlike", "like").wait_for(timeout=15000)
     return "ok"
 
 
@@ -993,13 +1068,16 @@ class Cleaner:
                     continue
                 self.wait_for_daily_cap()
                 try:
-                    do_unfollow(self.page, target["testid"])
+                    res = do_unfollow(self.page, target)
                 except (PWTimeout, PWError) as e:
                     try:
                         check_for_errors(self.page)
                         self.backoff(f"unfollow did not complete: {str(e).splitlines()[0][:120]}")
                     except RateLimited as r:
                         self.backoff(str(r))
+                    continue
+                if res != "ok":
+                    log(f"Skipped @{target['handle']}: {res}")
                     continue
                 self.state.record(key, {"kind": "follow", "time": "", "text": "@" + target["handle"]})
                 self.acted += 1
@@ -1123,7 +1201,7 @@ class Cleaner:
         kind, tid = it["kind"], it["id"]
         self.goto(f"{BASE_URL}/{self.cfg['handle']}/status/{tid}", wait=(2.5, 4))
         try:
-            self.page.locator('article[data-testid="tweet"]').first.wait_for(timeout=15000)
+            self.page.locator('article').first.wait_for(timeout=15000)
         except PWTimeout:
             body = self.page.locator("body").inner_text(timeout=5000).lower()
             if any(s in body for s in ("doesn't exist", "doesn’t exist", "was deleted", "unavailable",
@@ -1133,11 +1211,11 @@ class Cleaner:
             raise RateLimited("post page did not load")
         if kind == "repost":
             m = re.search(r"/status/(\d+)", self.page.url)   # a retweet's link opens the original post
-            art = self.page.locator(f'article[data-testid="tweet"]:has(a[href$="/status/{m.group(1) if m else tid}"] time)').first
-            if not art.count() or not art.locator('[data-testid="unretweet"]').count():
+            art = status_article(self.page, m.group(1) if m else tid)
+            if not art.count() or not art.locator('[data-testid="unretweet"], [data-engagement-action="retweet"] button[aria-pressed="true"]').count():
                 return "gone"
             return do_unretweet(self.page, art)
-        art = self.page.locator(f'article[data-testid="tweet"]:has(a[href$="/status/{tid}"] time)').first
+        art = status_article(self.page, tid)
         if not art.count():
             return "gone"
         return do_delete_on_status(self.page, art, self.cfg, tid)
