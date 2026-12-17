@@ -485,14 +485,40 @@ def safe_goto(page, url):
             time.sleep(3)
 
 
+PROFILE_LINK_JS = r"""
+() => {
+  const labels = /^(profile|perfil|profil|profilo|profiel)$/i;
+  const a = document.querySelector('[data-testid="AppTabBar_Profile_Link"]')
+         || [...document.querySelectorAll('a[aria-label][href]')].find(e => labels.test(e.getAttribute('aria-label').trim()));
+  const m = a && (a.getAttribute('href') || '').match(/^\/(\w{1,15})\/?$/);
+  return m ? m[1] : '';
+}
+"""
+
+
 def detect_handle(page):
+    """The logged-in @handle. X's page changes often, so: the side menu's Profile link,
+    and if that isn't found, the account id in X's login cookie, which x.com/i/user/<id> turns into the handle."""
+    for _ in range(15):
+        try:
+            h = page.evaluate(PROFILE_LINK_JS)
+        except PWError:
+            h = ""
+        if h:
+            return h
+        page.wait_for_timeout(1000)
     try:
-        link = page.locator('[data-testid="AppTabBar_Profile_Link"]').first
-        link.wait_for(timeout=15000)
-        href = link.get_attribute("href") or ""
-        return href.strip("/").split("/")[0]
-    except PWTimeout:
-        return ""
+        twid = next((c["value"] for c in page.context.cookies(BASE_URL) if c["name"] == "twid"), "")
+        uid = urllib.parse.unquote(twid).rpartition("=")[2]
+        if uid.isdigit():
+            safe_goto(page, f"{BASE_URL}/i/user/{uid}")
+            page.wait_for_url(re.compile(r"x\.com/\w{1,15}/?$"), timeout=15000)
+            h = page.url.rstrip("/").rsplit("/", 1)[-1]
+            if h.lower() not in ("home", "i", "login"):
+                return h
+    except (PWError, PWTimeout):
+        pass
+    return ""
 
 
 def has_session(page):
@@ -508,12 +534,21 @@ def is_logged_out(page):
 
 def read_avatar(page):
     """URL of the logged-in account's profile photo (from X's side menu), or ''."""
-    try:
-        img = page.locator('[data-testid="SideNav_AccountSwitcher_Button"] img').first
-        img.wait_for(timeout=8000)
-        src = img.get_attribute("src") or ""
-    except (PWTimeout, PWError):
-        return ""
+    js = r"""() => {
+      const img = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"] img')
+        || [...document.querySelectorAll('button[aria-label] img[src*="profile_images"]')]
+             .find(i => /account|conta|cuenta|compte|konto/i.test(i.closest('button').getAttribute('aria-label')));
+      return img ? img.getAttribute('src') : '';
+    }"""
+    src = ""
+    for _ in range(8):
+        try:
+            src = page.evaluate(js) or ""
+        except PWError:
+            src = ""
+        if src:
+            break
+        page.wait_for_timeout(1000)
     return re.sub(r"_(normal|mini)\.", "_bigger.", src)
 
 
